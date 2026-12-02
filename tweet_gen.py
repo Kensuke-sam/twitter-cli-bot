@@ -587,7 +587,7 @@ def build_generation_prompt(post_data, config, tone=None):
     else:
         template = config.get(
             "prompt_template",
-            "以下のURLについて、X（Twitter）投稿（140文字以内）を5つ作ってください。出力はツイート内容のみを1行ずつ出力してください。\n\nURL: {url}"
+            "以下のURLについて、X（Twitter）投稿（140文字以内）を5つ作ってください。どの投稿にも、このURLを書き換えずに必ず1回だけ入れてください。出力はツイート内容のみを1行ずつ出力してください。\n\nURL: {url}"
         )
         try:
             prompt = template.format(

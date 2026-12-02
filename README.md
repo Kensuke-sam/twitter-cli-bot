@@ -540,7 +540,7 @@ Claude (`claude-sonnet-5-5`, Claude Code 2.1.334) and Codex (`gpt-5.6-sol`, code
 | claude | sample-config | 10/10 | 0/50 | 0/50 | 0/50 | 5/50 | 3/50 | 114 | 21.5 |
 | codex | sample-config | 10/10 | 0/50 | 0/50 | 0/50 | 8/50 | 9/50 | 162 | 52.5 |
 
-- With the built-in prompt, Claude left the link out of all 5 drafts for one article (`ja-tutorial`). With the sample-config prompt, no draft missed the link. After this result, drafts without the link are no longer sent ([Missing-link guard](#missing-link-guard)).
+- With the built-in prompt, Claude left the link out of all 5 drafts for one article (`ja-tutorial`). With the sample-config prompt, no draft missed the link. After this result, drafts without the link are no longer sent ([Missing-link guard](#missing-link-guard)). The built-in prompt now also tells the AI to include the URL exactly once in every draft (the table shows results from before this change). A rerun with the new prompt had 0/50 drafts with the link not exactly once, for both Claude and Codex. This was a single run ([results](evals/results/2026-12-02-built-in-v2/summary.md)).
 - Each of the 18 drafts flagged for numbers was checked against its article. None had a made-up number. 13 wrote the same value another way (10,000 as 1万, "no orders" as 0件, "about a quarter" as 4分の1). The other 5 used a value calculated from the article (120 ms → 8 ms as "15倍", 92% as "the other 8%", 31% as "about 1 in 3"). The calculations are correct, but the article does not say them, so a person still has to decide whether they are acceptable.
 
 Full table and every flagged draft: [`evals/results/2026-12-02/summary.md`](evals/results/2026-12-02/summary.md).

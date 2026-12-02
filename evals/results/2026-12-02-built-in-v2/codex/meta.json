@@ -1,0 +1,19 @@
+{
+  "created_at": "2026-12-02T17:31:11",
+  "articles": 10,
+  "ais": [
+    "codex"
+  ],
+  "models": {
+    "codex": "gpt-5.6-sol"
+  },
+  "cli_versions": {
+    "codex": "codex-cli 0.164.0"
+  },
+  "prompt_label": "built-in-v2",
+  "prompt_template": "built-in default",
+  "site_name": null,
+  "timeout_s": 240,
+  "git_commit": "1edb33c",
+  "git_dirty": true
+}

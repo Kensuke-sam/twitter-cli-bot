@@ -1,0 +1,60 @@
+{
+  "meta": {
+    "created_at": "2026-12-02T17:31:11",
+    "articles": 10,
+    "ais": [
+      "codex"
+    ],
+    "models": {
+      "codex": "gpt-5.6-sol"
+    },
+    "cli_versions": {
+      "codex": "codex-cli 0.164.0"
+    },
+    "prompt_label": "built-in-v2",
+    "prompt_template": "built-in default",
+    "site_name": null,
+    "timeout_s": 240,
+    "git_commit": "1edb33c",
+    "git_dirty": true
+  },
+  "rows": [
+    {
+      "ai": "codex",
+      "model": "gpt-5.6-sol",
+      "prompt": "built-in-v2",
+      "articles": 10,
+      "errors": 0,
+      "five_drafts": 10,
+      "drafts": 50,
+      "over_limit": 0,
+      "link_not_once": 0,
+      "extra_urls": 0,
+      "unsupported_numbers": 2,
+      "no_key_term": 8,
+      "median_weighted_length": 151.5,
+      "max_weighted_length": 180,
+      "median_latency_s": 48.8
+    }
+  ],
+  "flagged": [
+    {
+      "ai": "codex",
+      "prompt": "built-in-v2",
+      "article_id": "en-release",
+      "reasons": [
+        "記事にない数字: 1"
+      ],
+      "text": "1万件のノートでも検索の多くが50ms未満。Lumen Notes 1.8は索引形式を刷新し、1.7比で27%小型化しました。 https://example.com/blog/lumen-notes-1-8"
+    },
+    {
+      "ai": "codex",
+      "prompt": "built-in-v2",
+      "article_id": "en-oss",
+      "reasons": [
+        "記事にない数字: 1, 4"
+      ],
+      "text": "短いコントリビューションガイドを追加しただけで、大幅修正が必要なPRは約半分から約4分の1へ。小さなOSS運営で効いた改善が具体的です。 https://example.com/blog/three-years-oss"
+    }
+  ]
+}

@@ -1,0 +1,60 @@
+{
+  "meta": {
+    "created_at": "2026-12-02T17:31:11",
+    "articles": 10,
+    "ais": [
+      "claude"
+    ],
+    "models": {
+      "claude": "claude-sonnet-5-5"
+    },
+    "cli_versions": {
+      "claude": "2.1.334 (Claude Code)"
+    },
+    "prompt_label": "built-in-v2",
+    "prompt_template": "built-in default",
+    "site_name": null,
+    "timeout_s": 240,
+    "git_commit": "1edb33c",
+    "git_dirty": true
+  },
+  "rows": [
+    {
+      "ai": "claude",
+      "model": "claude-sonnet-5-5",
+      "prompt": "built-in-v2",
+      "articles": 10,
+      "errors": 0,
+      "five_drafts": 10,
+      "drafts": 50,
+      "over_limit": 0,
+      "link_not_once": 0,
+      "extra_urls": 0,
+      "unsupported_numbers": 2,
+      "no_key_term": 9,
+      "median_weighted_length": 124.5,
+      "max_weighted_length": 159,
+      "median_latency_s": 13.8
+    }
+  ],
+  "flagged": [
+    {
+      "ai": "claude",
+      "prompt": "built-in-v2",
+      "article_id": "en-release",
+      "reasons": [
+        "記事にない数字: 1"
+      ],
+      "text": "1万件のテストライブラリで、インデックスは1.7より27%小さくなりました。検索の多くは50ms未満で返ります。 https://example.com/blog/lumen-notes-1-8"
+    },
+    {
+      "ai": "claude",
+      "prompt": "built-in-v2",
+      "article_id": "en-oss",
+      "reasons": [
+        "記事にない数字: 1, 4"
+      ],
+      "text": "Contributing guideを書いたら、大幅な修正が必要なPRの割合が約半分から約4分の1に減りました。 https://example.com/blog/three-years-oss"
+    }
+  ]
+}

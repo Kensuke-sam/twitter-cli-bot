@@ -1301,6 +1301,16 @@ class TestBuildGenerationPrompt(unittest.TestCase):
         prompt = tweet_gen.build_generation_prompt({"url": "https://example.com/a", "title": ""}, {})
         self.assertNotIn("記事本文", prompt)
 
+    def test_default_prompt_requires_the_link(self):
+        prompt = tweet_gen.build_generation_prompt({"url": "https://example.com/a", "title": ""}, {})
+        self.assertIn("どの投稿にも、このURLを書き換えずに必ず1回だけ入れてください。", prompt)
+
+    def test_custom_prompt_template_is_used_as_is(self):
+        prompt = tweet_gen.build_generation_prompt(
+            {"url": "https://example.com/a", "title": "T"}, {"prompt_template": "{title}: {url}"}
+        )
+        self.assertEqual(prompt, "T: https://example.com/a")
+
     def test_topic_and_tone(self):
         prompt = tweet_gen.build_generation_prompt({"url": "", "topic": "Rust"}, {}, tone="casual")
         self.assertTrue(prompt.startswith("【トーン指定】"))
