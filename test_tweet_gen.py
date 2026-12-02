@@ -164,6 +164,30 @@ class TestValidateConfig(unittest.TestCase):
                 {"twitter_cli_path": "/nonexistent/path"}, "feed"
             )
 
+    def warnings_for(self, template, command="generate"):
+        config = {"twitter_cli_path": tempfile.gettempdir(), "prompt_template": template}
+        with patch('builtins.print') as mock_print:
+            tweet_gen.validate_config(config, command)
+        return [c.args[0] for c in mock_print.call_args_list if c.args[0].startswith("Warning:")]
+
+    def test_warns_when_prompt_template_has_no_url(self):
+        for cmd in ("generate", "generate-batch", "chain"):
+            warnings = self.warnings_for("「{title}」を紹介するツイートを5つ", cmd)
+            self.assertEqual(len(warnings), 1, cmd)
+            self.assertIn("{url}", warnings[0])
+
+    def test_no_warning_when_prompt_template_has_url(self):
+        self.assertEqual(self.warnings_for("{title} {url} を紹介するツイートを5つ"), [])
+
+    def test_no_warning_without_prompt_template(self):
+        config = {"twitter_cli_path": tempfile.gettempdir()}
+        with patch('builtins.print') as mock_print:
+            tweet_gen.validate_config(config, "generate")
+        mock_print.assert_not_called()
+
+    def test_thread_does_not_use_prompt_template(self):
+        self.assertEqual(self.warnings_for("{title} だけ", "generate-thread"), [])
+
 
 class TestDatabase(unittest.TestCase):
     """SQLite 履歴機能のテスト"""

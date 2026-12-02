@@ -443,7 +443,7 @@ A draft generated from an article is not sent or scheduled unless it contains th
 - Interactive `generate` lists the numbers of drafts without the link. Choosing one sends nothing; edit it with `e<number>` to add the link, then choose it again.
 - A thread can be posted if at least one of its tweets contains the link.
 - `chain` with `--at` does not schedule the improved draft if it lacks the link.
-- If your `prompt_template` has no `{url}`, every draft generated from an article is refused.
+- If your `prompt_template` has no `{url}`, every draft generated from an article is refused. `generate`, `generate-batch` and `chain` print a warning in that case.
 
 ### Read operations
 

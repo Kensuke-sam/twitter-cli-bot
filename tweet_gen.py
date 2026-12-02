@@ -64,6 +64,12 @@ def validate_config(config, command):
         if pfp and not bu:
             warnings.append("posts_file_path が設定されていますが base_url が空です。slug モードでは base_url が必要です。")
 
+    # prompt_template を使うコマンドだけ確認する（スレッドは別のプロンプト）
+    if command in ("generate", "generate-batch", "chain"):
+        template = config.get("prompt_template")
+        if template and "{url}" not in template:
+            warnings.append("prompt_template に {url} がありません。記事のURLがAIに渡らないため、記事から作った案はリンクが無く、投稿も予約もされません。")
+
     for w in warnings:
         print(f"Warning: {w}")
     if errors:
