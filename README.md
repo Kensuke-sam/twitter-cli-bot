@@ -531,19 +531,21 @@ The weighted count was compared with twitter-text 3.1.0 on 105 strings, and 103 
 
 ### Results (2026-12-02)
 
-Claude (`claude-sonnet-5-5`, Claude Code 2.1.334) and Codex (`gpt-5.6-sol`, codex-cli 0.164.0) wrote 5 drafts for each of the 10 articles, with two prompts: the built-in default and the `prompt_template` in `config.json.sample`.
+Claude (`claude-sonnet-5-5`, Claude Code 2.1.334) and Codex (`gpt-5.6-sol`, codex-cli 0.164.0) wrote 5 drafts for each of the 10 articles, with these prompts: the built-in default before the fix (`built-in`) and after it (`built-in-v2`), and the `prompt_template` in `config.json.sample`.
 
 | AI | Prompt | Five drafts | Over 280 | Link not exactly once | Extra URL | Number not in the article | No key term | Median weighted length | Median response (s) |
 |---|---|---|---|---|---|---|---|---|---|
 | claude | built-in | 10/10 | 0/50 | 5/50 | 0/50 | 1/50 | 6/50 | 123.5 | 15.1 |
 | codex | built-in | 10/10 | 0/50 | 0/50 | 0/50 | 4/50 | 8/50 | 150 | 47.4 |
+| claude | built-in-v2 | 10/10 | 0/50 | 0/50 | 0/50 | 2/50 | 9/50 | 124.5 | 13.8 |
+| codex | built-in-v2 | 10/10 | 0/50 | 0/50 | 0/50 | 2/50 | 8/50 | 151.5 | 48.8 |
 | claude | sample-config | 10/10 | 0/50 | 0/50 | 0/50 | 5/50 | 3/50 | 114 | 21.5 |
 | codex | sample-config | 10/10 | 0/50 | 0/50 | 0/50 | 8/50 | 9/50 | 162 | 52.5 |
 
-- With the built-in prompt, Claude left the link out of all 5 drafts for one article (`ja-tutorial`). With the sample-config prompt, no draft missed the link. After this result, drafts without the link are no longer sent ([Missing-link guard](#missing-link-guard)). The built-in prompt now also tells the AI to include the URL exactly once in every draft (the table shows results from before this change). A rerun with the new prompt had 0/50 drafts with the link not exactly once, for both Claude and Codex. This was a single run ([results](evals/results/2026-12-02-built-in-v2/summary.md)).
-- Each of the 18 drafts flagged for numbers was checked against its article. None had a made-up number. 13 wrote the same value another way (10,000 as 1万, "no orders" as 0件, "about a quarter" as 4分の1). The other 5 used a value calculated from the article (120 ms → 8 ms as "15倍", 92% as "the other 8%", 31% as "about 1 in 3"). The calculations are correct, but the article does not say them, so a person still has to decide whether they are acceptable.
+- With the built-in prompt, Claude left the link out of all 5 drafts for one article (`ja-tutorial`). With the sample-config prompt, no draft missed the link. After this result, drafts without the link are no longer sent ([Missing-link guard](#missing-link-guard)). The built-in prompt now also tells the AI to include the URL exactly once in every draft. With the fixed prompt (`built-in-v2`), both Claude and Codex had 0/50 drafts with the link not exactly once. This was a single run.
+- Each of the 22 drafts flagged for numbers was checked against its article. None had a made-up number. 17 wrote the same value another way (10,000 as 1万, "no orders" as 0件, "about a quarter" as 4分の1). The other 5 used a value calculated from the article (120 ms → 8 ms as "15倍", 92% as "the other 8%", 31% as "about 1 in 3"). The calculations are correct, but the article does not say them, so a person still has to decide whether they are acceptable.
 
-Full table and every flagged draft: [`evals/results/2026-12-02/summary.md`](evals/results/2026-12-02/summary.md).
+Full table and every flagged draft: [`evals/results/2026-12-02/summary.md`](evals/results/2026-12-02/summary.md) (`built-in` and `sample-config`) and [`evals/results/2026-12-02-built-in-v2/summary.md`](evals/results/2026-12-02-built-in-v2/summary.md) (`built-in-v2`).
 
 ### Limitations
 
