@@ -6,10 +6,26 @@ import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch, MagicMock
-from datetime import datetime
+from datetime import datetime, timedelta
 
 # テスト対象のモジュールをインポート
 import tweet_gen
+
+
+def cli_result(payload, returncode=None):
+    """_run_post_command の戻り値 (returncode, stdout, timed_out) を作る"""
+    if returncode is None:
+        returncode = 0 if payload.get("ok") else 1
+    return returncode, json.dumps(payload), False
+
+
+TWEET_ID = "1234567890123456789"
+POSTED = cli_result({"ok": True, "schema_version": "1",
+                     "data": {"success": True, "action": "post", "id": TWEET_ID}})
+NOT_SENT = cli_result({"ok": False, "schema_version": "1",
+                       "error": {"code": "not_authenticated", "message": "Cookie expired"}})
+UNKNOWN = cli_result({"ok": False, "schema_version": "1",
+                      "error": {"code": "api_error", "message": "Failed to create tweet"}})
 
 
 class TestParseAiTweets(unittest.TestCase):
@@ -423,7 +439,7 @@ class TestScheduleRun(unittest.TestCase):
         args_add = MagicMock(text="Past tweet", at="2020-01-01T00:00")
         tweet_gen.cmd_schedule_add(args_add, {})
 
-        with patch.object(tweet_gen, 'run_twitter', return_value=True) as mock_run:
+        with patch.object(tweet_gen, '_run_post_command', return_value=POSTED) as mock_run:
             args_run = MagicMock(dry_run=False)
             tweet_gen.cmd_schedule_run(args_run, {"twitter_cli_path": "/tmp"})
             mock_run.assert_called_once()
@@ -441,7 +457,7 @@ class TestScheduleRun(unittest.TestCase):
         args_add = MagicMock(text="Dry run tweet", at="2020-01-01T00:00")
         tweet_gen.cmd_schedule_add(args_add, {})
 
-        with patch.object(tweet_gen, 'run_twitter') as mock_run:
+        with patch.object(tweet_gen, '_run_post_command') as mock_run:
             args_run = MagicMock(dry_run=True)
             tweet_gen.cmd_schedule_run(args_run, {"twitter_cli_path": "/tmp"})
             mock_run.assert_not_called()
@@ -459,7 +475,7 @@ class TestScheduleRun(unittest.TestCase):
         args_add = MagicMock(text="Future tweet", at="2099-12-31T23:59")
         tweet_gen.cmd_schedule_add(args_add, {})
 
-        with patch.object(tweet_gen, 'run_twitter') as mock_run:
+        with patch.object(tweet_gen, '_run_post_command') as mock_run:
             args_run = MagicMock(dry_run=False)
             tweet_gen.cmd_schedule_run(args_run, {"twitter_cli_path": "/tmp"})
             mock_run.assert_not_called()
@@ -474,7 +490,7 @@ class TestScheduleRun(unittest.TestCase):
         args_add = MagicMock(text="Fail tweet", at="2020-01-01T00:00")
         tweet_gen.cmd_schedule_add(args_add, {})
 
-        with patch.object(tweet_gen, 'run_twitter', return_value=False):
+        with patch.object(tweet_gen, '_run_post_command', return_value=NOT_SENT):
             args_run = MagicMock(dry_run=False)
             tweet_gen.cmd_schedule_run(args_run, {"twitter_cli_path": "/tmp"})
 
@@ -533,7 +549,7 @@ class TestDraftEditAndPost(unittest.TestCase):
         row = db.execute(f"SELECT id FROM {tweet_gen.DRAFTS_TABLE}").fetchone()
         db.close()
 
-        with patch.object(tweet_gen, 'run_twitter', return_value=True), \
+        with patch.object(tweet_gen, '_run_post_command', return_value=POSTED), \
              patch('builtins.input', return_value='y'):
             args_post = MagicMock(id=row[0], dry_run=False)
             tweet_gen.cmd_draft_post(args_post, {"twitter_cli_path": "/tmp"})
@@ -569,7 +585,7 @@ class TestDraftEditAndPost(unittest.TestCase):
         row = db.execute(f"SELECT id FROM {tweet_gen.DRAFTS_TABLE}").fetchone()
         db.close()
 
-        with patch.object(tweet_gen, 'run_twitter', return_value=False), \
+        with patch.object(tweet_gen, '_run_post_command', return_value=NOT_SENT), \
              patch('builtins.input', return_value='y'):
             args_post = MagicMock(id=row[0], dry_run=False)
             tweet_gen.cmd_draft_post(args_post, {"twitter_cli_path": "/tmp"})
@@ -726,6 +742,384 @@ class TestCmdHistoryClear(unittest.TestCase):
         count = db.execute("SELECT COUNT(*) FROM posts").fetchone()[0]
         db.close()
         self.assertEqual(count, 1)
+
+
+class TempDbTestCase(unittest.TestCase):
+    """一時 SQLite を使うテストの共通処理"""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.db_path = Path(self.tmp) / "test_history.db"
+        self.patcher = patch.object(tweet_gen, 'get_db_path', return_value=self.db_path)
+        self.patcher.start()
+
+    def tearDown(self):
+        self.patcher.stop()
+        if self.db_path.exists():
+            self.db_path.unlink()
+        os.rmdir(self.tmp)
+
+    def attempts(self):
+        db = tweet_gen.init_attempts_db()
+        rows = db.execute(
+            f"SELECT id, state, tweet_id, error_code, article_url, ref FROM {tweet_gen.ATTEMPTS_TABLE} ORDER BY id"
+        ).fetchall()
+        db.close()
+        return rows
+
+    def history_count(self):
+        db = tweet_gen.init_db()
+        count = db.execute("SELECT COUNT(*) FROM posts").fetchone()[0]
+        db.close()
+        return count
+
+
+CONFIG = {"twitter_cli_path": "/tmp"}
+
+
+class TestWeightedLength(unittest.TestCase):
+    """weighted_length / find_urls のテスト"""
+
+    def test_ascii_counts_one(self):
+        self.assertEqual(tweet_gen.weighted_length("hello"), 5)
+
+    def test_japanese_counts_two(self):
+        self.assertEqual(tweet_gen.weighted_length("あ" * 140), 280)
+        self.assertEqual(tweet_gen.weighted_length("あ" * 141), 282)
+
+    def test_url_counts_23(self):
+        url = "https://example.com/" + "a" * 80
+        self.assertEqual(tweet_gen.weighted_length(f"見て {url}"), 4 + 1 + 23)
+
+    def test_japanese_right_after_url_is_not_part_of_url(self):
+        text = "https://example.com/aです"
+        self.assertEqual(tweet_gen.find_urls(text), ["https://example.com/a"])
+        self.assertEqual(tweet_gen.weighted_length(text), 23 + 4)
+
+    def test_trailing_punctuation_excluded(self):
+        self.assertEqual(tweet_gen.find_urls("see https://example.com/x."), ["https://example.com/x"])
+
+    def test_bare_domain_counts_as_url(self):
+        self.assertEqual(tweet_gen.find_urls("詳しくは example.com/post で"), ["example.com/post"])
+        self.assertEqual(tweet_gen.weighted_length("x.com"), 23)
+
+    def test_url_boundaries_match_twitter_text(self):
+        # 日本語の直後は URL、英数字の直後やメールアドレスは URL ではない（twitter-text 3.1.0 と照合済み）
+        self.assertEqual(tweet_gen.find_urls("こちらhttps://example.com/x"), ["https://example.com/x"])
+        self.assertEqual(tweet_gen.find_urls("6https://example.com/x"), [])
+        self.assertEqual(tweet_gen.find_urls("メール a@example.com です"), [])
+        self.assertEqual(tweet_gen.weighted_length("メール a@example.com です"), 25)
+
+
+class TestClassifyPostResult(unittest.TestCase):
+    """classify_post_result のテスト"""
+
+    def test_ok_with_id_is_posted(self):
+        self.assertEqual(tweet_gen.classify_post_result(*POSTED), ("posted", TWEET_ID, None))
+
+    def test_ok_without_id_is_unknown(self):
+        result = cli_result({"ok": True, "data": {"success": True, "id": ""}})
+        self.assertEqual(tweet_gen.classify_post_result(*result)[0], "unknown")
+
+    def test_ok_with_nonzero_exit_is_unknown(self):
+        result = cli_result({"ok": True, "data": {"id": TWEET_ID}}, returncode=1)
+        self.assertEqual(tweet_gen.classify_post_result(*result)[0], "unknown")
+
+    def test_not_sent_codes_are_failed(self):
+        for code in ("not_authenticated", "invalid_input", "rate_limited"):
+            result = cli_result({"ok": False, "error": {"code": code, "message": "x"}})
+            self.assertEqual(tweet_gen.classify_post_result(*result), ("failed", None, code))
+
+    def test_other_errors_are_unknown(self):
+        self.assertEqual(tweet_gen.classify_post_result(*UNKNOWN), ("unknown", None, "api_error"))
+
+    def test_timeout_is_unknown(self):
+        self.assertEqual(tweet_gen.classify_post_result(None, "", True), ("unknown", None, "timeout"))
+
+    def test_json_with_noise_before_it(self):
+        returncode, output, timed_out = POSTED
+        self.assertEqual(
+            tweet_gen.classify_post_result(returncode, "Getting cookies...\n" + output, timed_out)[0],
+            "posted"
+        )
+
+    def test_plain_text_with_status_url_is_posted(self):
+        output = "Tweet posted!\nhttps://x.com/i/status/1234567890123456789\n"
+        self.assertEqual(tweet_gen.classify_post_result(0, output)[0], "posted")
+
+    def test_plain_text_failure_is_unknown(self):
+        self.assertEqual(tweet_gen.classify_post_result(1, "Traceback ...")[0], "unknown")
+
+
+class TestPostCliArgs(unittest.TestCase):
+    def test_post(self):
+        self.assertEqual(tweet_gen._post_cli_args("post", "hi"), ["post", "--json", "hi"])
+
+    def test_post_reply_to(self):
+        self.assertEqual(tweet_gen._post_cli_args("post", "hi", "99"),
+                         ["post", "--json", "hi", "--reply-to", "99"])
+
+    def test_reply_and_quote(self):
+        self.assertEqual(tweet_gen._post_cli_args("reply", "hi", "99"), ["reply", "--json", "99", "hi"])
+        self.assertEqual(tweet_gen._post_cli_args("quote", "hi", "99"), ["quote", "--json", "99", "hi"])
+
+
+class TestPublish(TempDbTestCase):
+    """publish（送信前の記録・結果の分類・再送の抑止）のテスト"""
+
+    def test_posted_saves_history_and_attempt(self):
+        with patch.object(tweet_gen, '_run_post_command', return_value=POSTED) as mock_run:
+            result = tweet_gen.publish(CONFIG, "Hello world", article_url="https://example.com/a")
+        mock_run.assert_called_once_with(CONFIG, ["post", "--json", "Hello world"])
+        self.assertEqual(result["state"], "posted")
+        self.assertEqual(result["tweet_id"], TWEET_ID)
+        self.assertEqual(self.history_count(), 1)
+        self.assertEqual(self.attempts()[0][1:3], ("posted", TWEET_ID))
+
+    def test_failed_allows_retry(self):
+        with patch.object(tweet_gen, '_run_post_command', return_value=NOT_SENT):
+            first = tweet_gen.publish(CONFIG, "Retry me")
+        self.assertEqual(first["state"], "failed")
+        self.assertEqual(self.history_count(), 0)
+        with patch.object(tweet_gen, '_run_post_command', return_value=POSTED) as mock_run:
+            second = tweet_gen.publish(CONFIG, "Retry me")
+        mock_run.assert_called_once()
+        self.assertEqual(second["state"], "posted")
+
+    def test_unknown_blocks_same_text(self):
+        with patch.object(tweet_gen, '_run_post_command', return_value=UNKNOWN):
+            first = tweet_gen.publish(CONFIG, "Maybe sent")
+        self.assertEqual(first["state"], "unknown")
+        self.assertEqual(self.history_count(), 0)
+        with patch.object(tweet_gen, '_run_post_command') as mock_run:
+            second = tweet_gen.publish(CONFIG, "Maybe sent")
+        mock_run.assert_not_called()
+        self.assertEqual(second["state"], "blocked")
+        self.assertEqual(second["reason"], "previous_unknown")
+        self.assertEqual(second["attempt_id"], first["attempt_id"])
+
+    def test_unknown_blocks_other_text_for_same_article(self):
+        url = "https://example.com/post"
+        with patch.object(tweet_gen, '_run_post_command', return_value=UNKNOWN):
+            tweet_gen.publish(CONFIG, "Draft A for the article", article_url=url)
+        with patch.object(tweet_gen, '_run_post_command') as mock_run:
+            second = tweet_gen.publish(CONFIG, "Totally different draft B", article_url=url)
+        mock_run.assert_not_called()
+        self.assertEqual(second["reason"], "article_unknown")
+
+    def test_unknown_article_is_skipped_by_auto_selection(self):
+        url = "https://example.com/post"
+        with patch.object(tweet_gen, '_run_post_command', return_value=UNKNOWN):
+            tweet_gen.publish(CONFIG, "Draft A", article_url=url)
+        self.assertIn(url, tweet_gen.get_posted_urls())
+
+    def test_already_posted_text_is_blocked(self):
+        with patch.object(tweet_gen, '_run_post_command', return_value=POSTED):
+            tweet_gen.publish(CONFIG, "Only once")
+        with patch.object(tweet_gen, '_run_post_command') as mock_run:
+            second = tweet_gen.publish(CONFIG, "Only once")
+        mock_run.assert_not_called()
+        self.assertEqual(second["reason"], "already_posted")
+
+    def test_same_text_to_different_reply_target_is_allowed(self):
+        with patch.object(tweet_gen, '_run_post_command', return_value=POSTED):
+            tweet_gen.publish(CONFIG, "Thanks!", action="reply", target_id="111")
+        with patch.object(tweet_gen, '_run_post_command', return_value=POSTED) as mock_run:
+            second = tweet_gen.publish(CONFIG, "Thanks!", action="reply", target_id="222")
+        mock_run.assert_called_once_with(CONFIG, ["reply", "--json", "222", "Thanks!"])
+        self.assertEqual(second["state"], "posted")
+
+    def test_post_reply_to_and_reply_are_the_same_post(self):
+        with patch.object(tweet_gen, '_run_post_command', return_value=UNKNOWN):
+            tweet_gen.publish(CONFIG, "Thanks!", target_id="111")
+        with patch.object(tweet_gen, '_run_post_command') as mock_run:
+            second = tweet_gen.publish(CONFIG, "Thanks!", action="reply", target_id="111")
+        mock_run.assert_not_called()
+        self.assertEqual(second["reason"], "previous_unknown")
+
+    def test_posted_state_and_history_are_saved_together(self):
+        """履歴に書けなければ posted にもならず、記事は結果未確認として止まる"""
+        url = "https://example.com/post"
+        db = tweet_gen.init_attempts_db()
+        db.execute("CREATE TRIGGER fail_insert BEFORE INSERT ON posts BEGIN SELECT RAISE(ABORT, 'disk'); END")
+        db.commit()
+        db.close()
+        with patch.object(tweet_gen, '_run_post_command', return_value=POSTED):
+            with self.assertRaises(sqlite3.IntegrityError):
+                tweet_gen.publish(CONFIG, "Draft A", article_url=url)
+        self.assertEqual(self.attempts()[0][1], "sending")
+        self.assertIn(url, tweet_gen.get_posted_urls())
+
+    def test_too_long_is_blocked_before_sending(self):
+        with patch.object(tweet_gen, '_run_post_command') as mock_run:
+            result = tweet_gen.publish(CONFIG, "あ" * 141)
+        mock_run.assert_not_called()
+        self.assertEqual(result["reason"], "too_long")
+        self.assertEqual(self.attempts(), [])
+
+    def test_crash_during_send_leaves_attempt_unresolved(self):
+        with patch.object(tweet_gen, '_run_post_command', side_effect=KeyboardInterrupt):
+            with self.assertRaises(KeyboardInterrupt):
+                tweet_gen.publish(CONFIG, "Interrupted")
+        self.assertEqual(self.attempts()[0][1], "sending")
+        with patch.object(tweet_gen, '_run_post_command') as mock_run:
+            again = tweet_gen.publish(CONFIG, "Interrupted")
+        mock_run.assert_not_called()
+        self.assertEqual(again["reason"], "previous_unknown")
+
+    def test_concurrent_attempt_is_blocked(self):
+        """別プロセスが送信中（sending を記録済み）なら、同じ投稿は送らない"""
+        fp = tweet_gen.post_fingerprint("post", "Cron overlap")
+        tweet_gen._begin_attempt(fp, "post", "Cron overlap", None, None, None, False, None)
+        with patch.object(tweet_gen, '_run_post_command') as mock_run:
+            result = tweet_gen.publish(CONFIG, "Cron overlap")
+        mock_run.assert_not_called()
+        self.assertEqual(result["reason"], "previous_unknown")
+
+    def test_missing_uv_is_failed(self):
+        with patch.object(tweet_gen, '_run_post_command', side_effect=FileNotFoundError):
+            result = tweet_gen.publish(CONFIG, "No uv")
+        self.assertEqual(result["state"], "failed")
+        self.assertEqual(self.attempts()[0][1:4], ("failed", None, "uv_missing"))
+
+
+class TestScheduleRunWithUnknown(TempDbTestCase):
+    """予約投稿で結果未確認になった場合のテスト"""
+
+    def queue_status(self):
+        db = tweet_gen.init_queue_db()
+        row = db.execute(f"SELECT status FROM {tweet_gen.QUEUE_TABLE}").fetchone()
+        db.close()
+        return row[0]
+
+    def test_unknown_is_not_resent_until_resolved(self):
+        tweet_gen.cmd_schedule_add(MagicMock(text="Scheduled", at="2020-01-01T00:00"), {})
+        with patch.object(tweet_gen, '_run_post_command', return_value=UNKNOWN):
+            tweet_gen.cmd_schedule_run(MagicMock(dry_run=False), CONFIG)
+        self.assertEqual(self.queue_status(), "unknown")
+
+        with patch.object(tweet_gen, '_run_post_command') as mock_run:
+            tweet_gen.cmd_schedule_run(MagicMock(dry_run=False), CONFIG)
+        mock_run.assert_not_called()
+
+        attempt_id = self.attempts()[0][0]
+        with patch('builtins.input', return_value='y'):
+            tweet_gen.cmd_attempts_resolve(
+                MagicMock(id=attempt_id, posted=False, not_posted=True, tweet_id=None), {}
+            )
+        self.assertEqual(self.queue_status(), "pending")
+
+        with patch.object(tweet_gen, '_run_post_command', return_value=POSTED) as mock_run:
+            tweet_gen.cmd_schedule_run(MagicMock(dry_run=False), CONFIG)
+        mock_run.assert_called_once()
+        self.assertEqual(self.queue_status(), "posted")
+
+    def test_item_blocked_by_interrupted_send_waits_until_resolved(self):
+        tweet_gen.cmd_schedule_add(MagicMock(text="Scheduled", at="2020-01-01T00:00"), {})
+        with patch.object(tweet_gen, '_run_post_command', side_effect=KeyboardInterrupt):
+            with self.assertRaises(KeyboardInterrupt):
+                tweet_gen.cmd_schedule_run(MagicMock(dry_run=False), CONFIG)
+        with patch.object(tweet_gen, '_run_post_command') as mock_run:
+            tweet_gen.cmd_schedule_run(MagicMock(dry_run=False), CONFIG)
+        mock_run.assert_not_called()
+        self.assertEqual(self.queue_status(), "pending")
+
+        attempt_id = self.attempts()[0][0]
+        old = (datetime.now() - timedelta(seconds=tweet_gen.SENDING_STALE_SECONDS + 1)).isoformat()
+        db = tweet_gen.init_attempts_db()
+        db.execute(f"UPDATE {tweet_gen.ATTEMPTS_TABLE} SET created_at = ? WHERE id = ?", (old, attempt_id))
+        db.commit()
+        db.close()
+        tweet_gen.cmd_attempts_resolve(MagicMock(id=attempt_id, posted=True, not_posted=False, tweet_id=None), {})
+        with patch.object(tweet_gen, '_run_post_command') as mock_run:
+            tweet_gen.cmd_schedule_run(MagicMock(dry_run=False), CONFIG)
+        mock_run.assert_not_called()
+        self.assertEqual(self.queue_status(), "posted")
+
+
+class TestAttemptsResolve(TempDbTestCase):
+    """cmd_attempts_resolve のテスト"""
+
+    def make_unknown(self, text="Unknown post", article_url=None):
+        with patch.object(tweet_gen, '_run_post_command', return_value=UNKNOWN):
+            return tweet_gen.publish(CONFIG, text, article_url=article_url)["attempt_id"]
+
+    def test_mark_posted_records_history(self):
+        aid = self.make_unknown(article_url="https://example.com/a")
+        tweet_gen.cmd_attempts_resolve(MagicMock(id=aid, posted=True, not_posted=False, tweet_id=TWEET_ID), {})
+        self.assertEqual(self.attempts()[0][1:3], ("posted", TWEET_ID))
+        self.assertEqual(self.history_count(), 1)
+        with patch.object(tweet_gen, '_run_post_command') as mock_run:
+            again = tweet_gen.publish(CONFIG, "Unknown post")
+        mock_run.assert_not_called()
+        self.assertEqual(again["reason"], "already_posted")
+
+    def test_mark_not_posted_requires_confirmation(self):
+        aid = self.make_unknown()
+        with patch('builtins.input', return_value='n'):
+            tweet_gen.cmd_attempts_resolve(MagicMock(id=aid, posted=False, not_posted=True, tweet_id=None), {})
+        self.assertEqual(self.attempts()[0][1], "unknown")
+        with patch('builtins.input', return_value='y'):
+            tweet_gen.cmd_attempts_resolve(MagicMock(id=aid, posted=False, not_posted=True, tweet_id=None), {})
+        self.assertEqual(self.attempts()[0][1], "failed")
+        with patch.object(tweet_gen, '_run_post_command', return_value=POSTED) as mock_run:
+            tweet_gen.publish(CONFIG, "Unknown post")
+        mock_run.assert_called_once()
+
+    def test_resolved_attempt_cannot_be_changed(self):
+        with patch.object(tweet_gen, '_run_post_command', return_value=POSTED):
+            aid = tweet_gen.publish(CONFIG, "Posted already")["attempt_id"]
+        with patch('builtins.input', return_value='y'):
+            tweet_gen.cmd_attempts_resolve(MagicMock(id=aid, posted=False, not_posted=True, tweet_id=None), {})
+        self.assertEqual(self.attempts()[0][1], "posted")
+
+    def make_sending(self, age_seconds):
+        with patch.object(tweet_gen, '_run_post_command', side_effect=KeyboardInterrupt):
+            with self.assertRaises(KeyboardInterrupt):
+                tweet_gen.publish(CONFIG, "Interrupted")
+        aid = self.attempts()[0][0]
+        created = (datetime.now() - timedelta(seconds=age_seconds)).isoformat()
+        db = tweet_gen.init_attempts_db()
+        db.execute(f"UPDATE {tweet_gen.ATTEMPTS_TABLE} SET created_at = ? WHERE id = ?", (created, aid))
+        db.commit()
+        db.close()
+        return aid
+
+    def test_recent_sending_cannot_be_resolved(self):
+        aid = self.make_sending(age_seconds=10)
+        with patch('builtins.input', return_value='y') as mock_input:
+            tweet_gen.cmd_attempts_resolve(MagicMock(id=aid, posted=False, not_posted=True, tweet_id=None), {})
+        mock_input.assert_not_called()
+        self.assertEqual(self.attempts()[0][1], "sending")
+
+    def test_stale_sending_can_be_resolved(self):
+        aid = self.make_sending(age_seconds=tweet_gen.SENDING_STALE_SECONDS + 1)
+        with patch('builtins.input', return_value='y'):
+            tweet_gen.cmd_attempts_resolve(MagicMock(id=aid, posted=False, not_posted=True, tweet_id=None), {})
+        self.assertEqual(self.attempts()[0][1], "failed")
+
+    def test_result_written_during_confirmation_is_not_overwritten(self):
+        aid = self.make_sending(age_seconds=tweet_gen.SENDING_STALE_SECONDS + 1)
+
+        def finish_then_confirm(_prompt):
+            tweet_gen._finish_attempt(aid, "posted", TWEET_ID, None)
+            return 'y'
+
+        with patch('builtins.input', side_effect=finish_then_confirm):
+            tweet_gen.cmd_attempts_resolve(MagicMock(id=aid, posted=False, not_posted=True, tweet_id=None), {})
+        self.assertEqual(self.attempts()[0][1:3], ("posted", TWEET_ID))
+
+    def test_invalid_tweet_id_is_rejected(self):
+        aid = self.make_unknown()
+        tweet_gen.cmd_attempts_resolve(MagicMock(id=aid, posted=True, not_posted=False, tweet_id="abc"), {})
+        self.assertEqual(self.attempts()[0][1], "unknown")
+
+
+class TestFormatTweetDisplayWeighted(unittest.TestCase):
+    def test_japanese_over_limit_warns(self):
+        result = tweet_gen.format_tweet_display("あ" * 141, 1)
+        self.assertIn("X換算 282/280", result)
+        self.assertIn("!280文字超", result)
 
 
 if __name__ == "__main__":

@@ -8,6 +8,8 @@ import json
 import sqlite3
 import tempfile
 import platform
+import hashlib
+import unicodedata
 from datetime import datetime
 from pathlib import Path
 
@@ -33,6 +35,7 @@ CONFIG_FREE_CMDS = (
     "history", "history-clear", "stats",
     "schedule-add", "schedule-list", "schedule-remove",
     "draft-save", "draft-list", "draft-edit", "draft-delete",
+    "attempts", "attempts-resolve",
 )
 
 
@@ -91,12 +94,16 @@ def init_db():
     return db
 
 
-def save_post(text, article_url=None, tone=None, is_thread=False):
-    db = init_db()
+def _insert_post(db, text, article_url=None, tone=None, is_thread=False):
     db.execute(
         "INSERT INTO posts (tweet_text, article_url, tone, posted_at, is_thread) VALUES (?, ?, ?, ?, ?)",
         (text, article_url, tone, datetime.now().isoformat(), int(is_thread))
     )
+
+
+def save_post(text, article_url=None, tone=None, is_thread=False):
+    db = init_db()
+    _insert_post(db, text, article_url=article_url, tone=tone, is_thread=is_thread)
     db.commit()
     db.close()
 
@@ -227,6 +234,248 @@ def extract_tweet_id(output):
     return None
 
 
+# --- Post Safety (attempt log) ---
+#
+# 投稿では「送ったか分からない」状態が起こりうる（タイムアウト、応答に投稿IDがない等）。
+# その状態で自動再送すると二重投稿になるため、送信前に試行を記録し、結果を
+# posted / failed / unknown に分ける。failed は「送信していない、または X が受け付けなかった」
+# と言える場合だけにし、それ以外は unknown として、人が確認するまで同じ投稿を送らない。
+
+ATTEMPTS_TABLE = "post_attempts"
+POST_TIMEOUT_SECONDS = 180
+# sending のままこの秒数を過ぎた試行は、送信処理が途中で止まったとみなす
+SENDING_STALE_SECONDS = POST_TIMEOUT_SECONDS + 60
+UNRESOLVED_STATES = ("sending", "unknown")
+# twitter-cli の error.code のうち、送信していない（または X が拒否した）と判断できるもの
+NOT_SENT_ERROR_CODES = ("not_authenticated", "invalid_input", "rate_limited")
+TWEET_ID_RE = re.compile(r'^\d{5,25}$')
+
+
+def _ensure_attempts_table(db):
+    db.execute(f"""
+        CREATE TABLE IF NOT EXISTS {ATTEMPTS_TABLE} (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            fingerprint TEXT NOT NULL,
+            action TEXT NOT NULL,
+            target_id TEXT,
+            text TEXT NOT NULL,
+            article_url TEXT,
+            tone TEXT,
+            is_thread INTEGER DEFAULT 0,
+            ref TEXT,
+            state TEXT NOT NULL,
+            tweet_id TEXT,
+            error_code TEXT,
+            resolved_by TEXT,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        )
+    """)
+
+
+def init_attempts_db():
+    db = init_db()
+    _ensure_attempts_table(db)
+    db.commit()
+    return db
+
+
+def post_fingerprint(action, text, target_id=None):
+    """同じ操作・同じ宛先・同じ本文を同一の投稿とみなすためのキー"""
+    if action == "post" and target_id:
+        action = "reply"  # post --reply-to と reply は同じ投稿になる
+    raw = f"{action}\n{target_id or ''}\n{text.strip()}"
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+
+def _post_cli_args(action, text, target_id=None):
+    """投稿系の twitter-cli 引数を組み立てる（結果判定のため常に JSON 出力）"""
+    if action == "reply":
+        return ["reply", "--json", target_id, text]
+    if action == "quote":
+        return ["quote", "--json", target_id, text]
+    args = ["post", "--json", text]
+    if target_id:
+        args += ["--reply-to", target_id]
+    return args
+
+
+def _parse_cli_json(output):
+    text = (output or "").strip()
+    if not text:
+        return None
+    for candidate in (text, text[text.find("{"):text.rfind("}") + 1]):
+        try:
+            data = json.loads(candidate)
+        except ValueError:
+            continue
+        if isinstance(data, dict):
+            return data
+    return None
+
+
+def classify_post_result(returncode, output, timed_out=False):
+    """twitter-cli の終了コードと出力から (state, tweet_id, error_code) を返す。
+
+    投稿IDを確認できた時だけ posted。送信していないと判断できるエラーだけ failed。
+    それ以外（タイムアウト、IDなし、原因不明のエラー、読めない出力）は unknown。
+    """
+    if timed_out:
+        return "unknown", None, "timeout"
+    payload = _parse_cli_json(output)
+    if payload is not None and "ok" in payload:
+        if payload.get("ok") is True:
+            data = payload.get("data")
+            tweet_id = str(data.get("id") or "") if isinstance(data, dict) else ""
+            if returncode == 0 and TWEET_ID_RE.match(tweet_id):
+                return "posted", tweet_id, None
+            return "unknown", None, "no_tweet_id"
+        error = payload.get("error")
+        code = str(error.get("code") or "api_error") if isinstance(error, dict) else "api_error"
+        if code in NOT_SENT_ERROR_CODES:
+            return "failed", None, code
+        return "unknown", None, code
+    if returncode == 0:
+        tweet_id = extract_tweet_id(output or "")
+        if tweet_id:
+            return "posted", tweet_id, None
+    return "unknown", None, "unparsed_output"
+
+
+def _run_post_command(config, cli_args):
+    """投稿系の twitter-cli を1回だけ実行し (returncode, stdout, timed_out) を返す"""
+    twitter_cli_dir = _resolve_twitter_cli_dir(config)
+    cmd = ["uv", "run", "twitter"] + list(cli_args)
+    try:
+        result = subprocess.run(
+            cmd, cwd=twitter_cli_dir, env=get_twitter_env(config),
+            capture_output=True, text=True, encoding="utf-8",
+            timeout=POST_TIMEOUT_SECONDS
+        )
+    except subprocess.TimeoutExpired:
+        return None, "", True
+    if result.stderr:
+        print(result.stderr, end="", file=sys.stderr)
+    return result.returncode, result.stdout, False
+
+
+def _begin_attempt(fingerprint, action, text, target_id, article_url, tone, is_thread, ref):
+    """送信前に試行を記録する。送ってはいけない場合は (既存の試行ID, 理由) を返す。
+
+    確認と記録を1つのトランザクションで行うため、cron が重なって同じ投稿を
+    同時に送ろうとしても、後から来た方は記録済みの試行を見て止まる。
+    """
+    db = sqlite3.connect(get_db_path(), timeout=30, isolation_level=None)
+    try:
+        _ensure_attempts_table(db)
+        db.execute("BEGIN IMMEDIATE")
+        row = db.execute(
+            f"SELECT id, state FROM {ATTEMPTS_TABLE} WHERE fingerprint = ? ORDER BY id DESC LIMIT 1",
+            (fingerprint,)
+        ).fetchone()
+        reason = None
+        if row and row[1] in UNRESOLVED_STATES:
+            reason = "previous_unknown"
+        elif row and row[1] == "posted":
+            reason = "already_posted"
+        elif article_url:
+            # AI の文面は毎回変わるため、本文の一致だけでなく記事単位でも止める
+            row = db.execute(
+                f"SELECT id FROM {ATTEMPTS_TABLE} WHERE article_url = ? AND state IN ('sending', 'unknown') "
+                "ORDER BY id DESC LIMIT 1",
+                (article_url,)
+            ).fetchone()
+            if row:
+                reason = "article_unknown"
+        if reason:
+            db.execute("ROLLBACK")
+            return row[0], reason
+        now = datetime.now().isoformat()
+        cur = db.execute(
+            f"INSERT INTO {ATTEMPTS_TABLE} (fingerprint, action, target_id, text, article_url, tone, "
+            "is_thread, ref, state, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'sending', ?, ?)",
+            (fingerprint, action, target_id, text, article_url, tone, int(is_thread), ref, now, now)
+        )
+        db.execute("COMMIT")
+        return cur.lastrowid, None
+    finally:
+        db.close()
+
+
+def _finish_attempt(attempt_id, state, tweet_id, error_code, post=None):
+    """試行の結果を記録する。post を渡すと投稿履歴にも同じトランザクションで保存する"""
+    db = init_attempts_db()
+    try:
+        db.execute(
+            f"UPDATE {ATTEMPTS_TABLE} SET state = ?, tweet_id = ?, error_code = ?, updated_at = ? WHERE id = ?",
+            (state, tweet_id, error_code, datetime.now().isoformat(), attempt_id)
+        )
+        if post:
+            _insert_post(db, **post)
+        db.commit()
+    finally:
+        db.close()
+
+
+BLOCK_MESSAGES = {
+    "previous_unknown": "同じ内容の前回の投稿（試行 #{id}）は結果が未確認です。",
+    "article_unknown": "この記事の前回の投稿（試行 #{id}）は結果が未確認です。",
+    "already_posted": "同じ内容は投稿済みです（試行 #{id}）。",
+}
+
+
+def publish(config, text, action="post", target_id=None, article_url=None,
+            tone=None, is_thread=False, ref=None):
+    """投稿・リプライ・引用を1回だけ実行し、結果を試行記録に残す。
+
+    戻り値の state は posted / failed / unknown / blocked。
+    unknown の投稿は attempts-resolve で確認結果を記録するまで再送しない。
+    """
+    text = text.strip()
+    length = weighted_length(text)
+    if length > TWEET_CHAR_LIMIT:
+        print(f"Error: X換算 {length}/{TWEET_CHAR_LIMIT} で上限を超えています。送信していません。")
+        return {"state": "blocked", "reason": "too_long"}
+    _resolve_twitter_cli_dir(config)  # 設定の不備はここで止める（試行は記録しない）
+    fingerprint = post_fingerprint(action, text, target_id)
+    attempt_id, reason = _begin_attempt(
+        fingerprint, action, text, target_id, article_url, tone, is_thread, ref
+    )
+    if reason:
+        print("Error: " + BLOCK_MESSAGES[reason].format(id=attempt_id) + "二重投稿を防ぐため送信していません。")
+        if reason != "already_posted":
+            print(f"  Xで確認してから attempts-resolve {attempt_id} --posted または --not-posted で記録してください。")
+        return {"state": "blocked", "reason": reason, "attempt_id": attempt_id}
+
+    try:
+        returncode, output, timed_out = _run_post_command(config, _post_cli_args(action, text, target_id))
+    except FileNotFoundError:
+        _finish_attempt(attempt_id, "failed", None, "uv_missing")
+        print("Error: 'uv' コマンドが見つかりません。uv をインストールしてください。送信していません。")
+        return {"state": "failed", "reason": "uv_missing", "attempt_id": attempt_id}
+
+    state, tweet_id, error_code = classify_post_result(returncode, output, timed_out)
+    post = {"text": text, "article_url": article_url, "tone": tone, "is_thread": is_thread}
+    _finish_attempt(attempt_id, state, tweet_id, error_code, post=post if state == "posted" else None)
+    if state == "posted":
+        print(f"投稿しました: https://x.com/i/status/{tweet_id}")
+    elif state == "failed":
+        print(f"Error: 投稿できませんでした（{error_code}）。送信はされていません。")
+    else:
+        print(f"Warning: 投稿結果を確認できませんでした（{error_code}、試行 #{attempt_id}）。")
+        print("  二重投稿を防ぐため、自動では再送しません。Xのプロフィールで確認し、")
+        print(f"  attempts-resolve {attempt_id} --posted または --not-posted で記録してください。")
+    return {"state": state, "tweet_id": tweet_id, "error_code": error_code, "attempt_id": attempt_id}
+
+
+def get_unresolved_article_urls(db):
+    rows = db.execute(
+        f"SELECT DISTINCT article_url FROM {ATTEMPTS_TABLE} "
+        "WHERE article_url IS NOT NULL AND article_url != '' AND state IN ('sending', 'unknown')"
+    ).fetchall()
+    return {row[0] for row in rows}
+
+
 # --- AI Tweet Generation ---
 
 def get_post_data(slug, content, config):
@@ -246,13 +495,14 @@ def get_post_data(slug, content, config):
 
 
 def get_posted_urls():
-    """履歴にある全URLのセットを返す"""
-    db = init_db()
+    """履歴にある全URLと、投稿結果が未確認の記事URLのセットを返す"""
+    db = init_attempts_db()
     rows = db.execute(
         "SELECT DISTINCT article_url FROM posts WHERE article_url IS NOT NULL AND article_url != ''"
     ).fetchall()
+    unresolved = get_unresolved_article_urls(db)
     db.close()
-    return {row[0] for row in rows}
+    return {row[0] for row in rows} | unresolved
 
 
 def resolve_post_data(args, config):
@@ -396,17 +646,60 @@ def parse_ai_tweets(content, max_count=5):
 
 
 TWEET_CHAR_LIMIT = 280
+URL_WEIGHT = 23
+# twitter-text v3 で重み1になる範囲（それ以外の文字は重み2）
+_LIGHT_RANGES = ((0, 4351), (8192, 8205), (8208, 8223), (8242, 8247))
+# twitter-text と同じく、英数字や @ # $ の直後に続くものは URL とみなさない
+URL_RE = re.compile(
+    r"(?<![A-Za-z0-9@＠$#＃])https?://[A-Za-z0-9\-._~:/?#\[\]@!$&'()*+,;=%]+"
+    r"|(?<![A-Za-z0-9@＠$#＃.\-/])(?:[A-Za-z0-9-]+\.)+(?:com|net|org|io|dev|jp|co|ai|app|me|info)\b"
+    r"(?:/[A-Za-z0-9\-._~:/?#\[\]@!$&'()*+,;=%]*)?"
+)
+_URL_TRAILING = ".,!?:;'\")]"
+
+
+def _url_spans(text):
+    for match in URL_RE.finditer(text):
+        url = match.group(0).rstrip(_URL_TRAILING)
+        if url:
+            yield match.start(), match.start() + len(url), url
+
+
+def find_urls(text):
+    """本文中のURL（スキームなしのドメインを含む）を出現順に返す"""
+    return [url for _, _, url in _url_spans(text)]
+
+
+def _char_weight(ch):
+    code = ord(ch)
+    return 1 if any(lo <= code <= hi for lo, hi in _LIGHT_RANGES) else 2
+
+
+def weighted_length(text):
+    """X の重み付き文字数（twitter-text v3 の近似）。
+
+    URL は23、日本語などは2、英数字は1として数える。絵文字の結合文字列は
+    1文字ずつ数えるため、実際より多めになる（上限判定では安全側）。
+    """
+    text = unicodedata.normalize("NFC", text)
+    total = 0
+    pos = 0
+    for start, end, _ in _url_spans(text):
+        total += sum(_char_weight(c) for c in text[pos:start]) + URL_WEIGHT
+        pos = end
+    return total + sum(_char_weight(c) for c in text[pos:])
 
 
 def format_tweet_display(tweet, index, total=None):
-    """ツイートを文字数付きで表示用にフォーマットする"""
+    """ツイートを文字数とX換算の長さ付きで表示用にフォーマットする"""
     char_count = len(tweet)
-    warn = " [!280文字超]" if char_count > TWEET_CHAR_LIMIT else ""
+    weighted = weighted_length(tweet)
+    warn = " [!280文字超]" if weighted > TWEET_CHAR_LIMIT else ""
     if total:
         header = f"[{index}/{total}]"
     else:
         header = f"[{index}]"
-    return f"\n{header} ({char_count}文字{warn})\n{tweet}\n" + "-" * 20
+    return f"\n{header} ({char_count}文字, X換算 {weighted}/{TWEET_CHAR_LIMIT}{warn})\n{tweet}\n" + "-" * 20
 
 
 def copy_to_clipboard(text):
@@ -475,10 +768,7 @@ def cmd_generate(args, config):
                 print(f"[{timestamp}] クリップボードにコピーしました ({len(tweet)}文字):\n{tweet}")
             return
         print(f"[{timestamp}] Posting to Twitter ({len(tweet)}文字):\n{tweet}")
-        if run_twitter(config, "post", tweet):
-            save_post(tweet, article_url=article_url, tone=tone)
-        else:
-            print("Error: 投稿に失敗しました。")
+        publish(config, tweet, article_url=article_url, tone=tone)
         return
 
     label = topic or post_data.get('title') or post_data.get('url') or "Free-form"
@@ -533,10 +823,7 @@ def cmd_generate(args, config):
             print(f"  無効な入力です。")
             continue
         if 0 <= idx < len(tweets):
-            if run_twitter(config, "post", tweets[idx]):
-                save_post(tweets[idx], article_url=article_url, tone=tone)
-            else:
-                print("Error: 投稿に失敗しました。")
+            publish(config, tweets[idx], article_url=article_url, tone=tone)
             break
         else:
             print(f"  範囲外です。1〜{len(tweets)} の番号を指定してください。")
@@ -638,30 +925,24 @@ def cmd_generate_thread(args, config):
 
     # スレッド投稿: 最初のツイートを投稿し、以降はリプライチェーン
     print(f"\n[1/{len(tweets)}] 投稿中...")
-    output = run_twitter_capture(config, "post", tweets[0])
-    if output is None:
-        print("Error: 最初のツイートの投稿に失敗しました。スレッドを中断します。")
+    first = publish(config, tweets[0], article_url=article_url, tone=tone, is_thread=True)
+    if first["state"] != "posted":
+        print("最初のツイートを投稿できなかったため、スレッドを中断します。")
         return
-    save_post(tweets[0], article_url=article_url, tone=tone, is_thread=True)
-    prev_id = extract_tweet_id(output)
+    prev_id = first["tweet_id"]
 
     posted = 1
     for i, tweet in enumerate(tweets[1:], 2):
         print(f"[{i}/{len(tweets)}] 投稿中...")
-        if prev_id:
-            output = run_twitter_capture(config, "reply", prev_id, tweet)
-            if output is None:
-                print(f"  Error: [{i}/{len(tweets)}] の投稿に失敗しました。スキップします。")
-                continue
-            new_id = extract_tweet_id(output)
-            if new_id:
-                prev_id = new_id
-        else:
-            print("  Warning: 前のツイートIDが取得できなかったため、通常投稿します。")
-            if not run_twitter(config, "post", tweet):
-                print(f"  Error: [{i}/{len(tweets)}] の投稿に失敗しました。スキップします。")
-                continue
-        save_post(tweet, article_url=article_url, tone=tone, is_thread=True)
+        result = publish(config, tweet, action="reply", target_id=prev_id,
+                         article_url=article_url, tone=tone, is_thread=True)
+        if result["state"] == "unknown":
+            print("  結果が未確認のため、スレッドの続きは投稿しません。")
+            break
+        if result["state"] != "posted":
+            print(f"  [{i}/{len(tweets)}] は投稿されませんでした。スキップします。")
+            continue
+        prev_id = result["tweet_id"]
         posted += 1
 
     print(f"\nスレッド投稿完了 ({posted}/{len(tweets)} tweets)")
@@ -726,10 +1007,10 @@ def cmd_generate_batch(args, config):
             print(f"  [{timestamp}] [dry-run] ({len(tweet)}文字): {tweet[:80]}...")
         else:
             print(f"  [{timestamp}] Posting ({len(tweet)}文字): {tweet[:80]}...")
-            if run_twitter(config, "post", tweet):
-                save_post(tweet, article_url=article_url, tone=tone)
-            else:
-                print(f"  Error: 投稿に失敗しました。")
+            result = publish(config, tweet, article_url=article_url, tone=tone)
+            if result["state"] == "unknown":
+                print("  投稿結果が未確認のため、残りのバッチを中止します。")
+                break
 
     status = "プレビュー" if dry_run else "投稿"
     print(f"\nバッチ{status}完了: {len(targets)} 件")
@@ -907,10 +1188,7 @@ def cmd_improve(args, config):
                 copy_to_clipboard(text)
                 print("元のテキストをクリップボードにコピーしました。")
             else:
-                if run_twitter(config, "post", text):
-                    save_post(text)
-                else:
-                    print("Error: 投稿に失敗しました。")
+                publish(config, text)
             break
 
         edit_match = re.match(r'^e(\d+)$', choice.lower())
@@ -938,10 +1216,7 @@ def cmd_improve(args, config):
                 copy_to_clipboard(tweets[idx])
                 print("クリップボードにコピーしました。")
             else:
-                if run_twitter(config, "post", tweets[idx]):
-                    save_post(tweets[idx], tone=tone)
-                else:
-                    print("Error: 投稿に失敗しました。")
+                publish(config, tweets[idx], tone=tone)
             break
 
 
@@ -1023,10 +1298,7 @@ def cmd_reply_suggest(args, config):
         except ValueError:
             continue
         if 0 <= idx < len(replies):
-            if run_twitter(config, "reply", tweet_id, replies[idx]):
-                save_post(replies[idx])
-            else:
-                print("Error: リプライに失敗しました。")
+            publish(config, replies[idx], action="reply", target_id=tweet_id)
             break
 
 
@@ -1209,10 +1481,7 @@ def cmd_recycle(args, config):
         except ValueError:
             continue
         if 0 <= idx < len(tweets):
-            if run_twitter(config, "post", tweets[idx]):
-                save_post(tweets[idx], tone=tone)
-            else:
-                print("Error: 投稿に失敗しました。")
+            publish(config, tweets[idx], tone=tone)
             break
 
 
@@ -1273,10 +1542,16 @@ def cmd_schedule_list(args, config):
 
     pending = [r for r in rows if r[3] == 'pending']
     posted = [r for r in rows if r[3] == 'posted']
+    unknown = [r for r in rows if r[3] == 'unknown']
 
     if pending:
         print(f"\n--- 予約中 ({len(pending)} 件) ---")
         for qid, text, sched, status in pending:
+            print(f"  [{qid}] {sched[:16]} → {text[:60]}{'...' if len(text) > 60 else ''}")
+
+    if unknown:
+        print(f"\n--- 結果未確認 ({len(unknown)} 件・attempts --unresolved で確認) ---")
+        for qid, text, sched, status in unknown:
             print(f"  [{qid}] {sched[:16]} → {text[:60]}{'...' if len(text) > 60 else ''}")
 
     if posted:
@@ -1307,12 +1582,16 @@ def cmd_schedule_run(args, config):
             print(f"[{timestamp}] [dry-run] [{qid}] {text[:80]}...")
         else:
             print(f"[{timestamp}] Posting [{qid}]: {text[:80]}...")
-            if run_twitter(config, "post", text):
-                db.execute(f"UPDATE {QUEUE_TABLE} SET status = 'posted' WHERE id = ?", (qid,))
-                db.commit()
-                save_post(text)
+            result = publish(config, text, ref=f"schedule:{qid}")
+            if result["state"] == "posted" or result.get("reason") == "already_posted":
+                new_status = "posted"
+            elif result["state"] == "unknown":
+                new_status = "unknown"  # 次回の schedule-run で再送しない
             else:
-                print(f"  Error: [{qid}] の投稿に失敗しました。")
+                new_status = None  # 送信していないので pending のまま次回に再試行
+            if new_status:
+                db.execute(f"UPDATE {QUEUE_TABLE} SET status = ? WHERE id = ?", (new_status, qid))
+                db.commit()
 
     status = "プレビュー" if dry_run else "投稿"
     print(f"\n{len(rows)} 件 {status}完了")
@@ -1436,16 +1715,137 @@ def cmd_draft_post(args, config):
         print("キャンセルしました。")
         db.close()
         return
+    db.close()
 
-    if run_twitter(config, "post", text):
-        save_post(text, tone=tone)
+    result = publish(config, text, tone=tone, ref=f"draft:{did}")
+    if result["state"] == "posted":
+        db = init_drafts_db()
         db.execute(f"DELETE FROM {DRAFTS_TABLE} WHERE id = ?", (did,))
         db.commit()
         db.close()
-        print("投稿完了。下書きを削除しました。")
+        print("下書きを削除しました。")
     else:
+        print("下書きは保持されます。")
+
+
+ATTEMPT_STATE_LABELS = {
+    "posted": "投稿済み",
+    "failed": "未送信",
+    "unknown": "結果未確認",
+    "sending": "送信中または中断",
+}
+
+
+def cmd_attempts(args, config):
+    """投稿の試行記録を表示する（結果未確認の確認用）"""
+    limit = getattr(args, 'max', 20) or 20
+    where = "WHERE state IN ('sending', 'unknown') " if getattr(args, 'unresolved', False) else ""
+    db = init_attempts_db()
+    rows = db.execute(
+        f"SELECT id, created_at, state, action, text, tweet_id, error_code, ref, resolved_by "
+        f"FROM {ATTEMPTS_TABLE} {where}ORDER BY id DESC LIMIT ?",
+        (limit,)
+    ).fetchall()
+    db.close()
+
+    if not rows:
+        print("該当する試行はありません。")
+        return
+
+    for aid, created_at, state, action, text, tweet_id, error_code, ref, resolved_by in rows:
+        label = ATTEMPT_STATE_LABELS.get(state, state)
+        if resolved_by:
+            label += "（手動で記録）"
+        print(f"\n[#{aid}] {created_at[:16]} {label} ({action})")
+        print(f"  {text[:100]}{'...' if len(text) > 100 else ''}")
+        if tweet_id:
+            print(f"  https://x.com/i/status/{tweet_id}")
+        if error_code:
+            print(f"  理由: {error_code}")
+        if ref:
+            print(f"  元: {ref}")
+
+    if any(r[2] in UNRESOLVED_STATES for r in rows):
+        print("\n結果未確認の試行は、Xで確認してから attempts-resolve ID --posted / --not-posted で記録してください。")
+
+
+def cmd_attempts_resolve(args, config):
+    """結果未確認の試行を、Xで確認した結果に更新する"""
+    aid = args.id
+    db = init_attempts_db()
+    row = db.execute(
+        f"SELECT state, text, article_url, tone, is_thread, ref, created_at FROM {ATTEMPTS_TABLE} WHERE id = ?",
+        (aid,)
+    ).fetchone()
+    if not row:
+        print(f"Error: 試行 #{aid} が見つかりません。")
         db.close()
-        print("Error: 投稿に失敗しました。下書きは保持されます。")
+        return
+    state, text, article_url, tone, is_thread, ref, created_at = row
+    if state not in UNRESOLVED_STATES:
+        print(f"Error: 試行 #{aid} は結果未確認ではありません（{ATTEMPT_STATE_LABELS.get(state, state)}）。")
+        db.close()
+        return
+    if state == "sending":
+        elapsed = (datetime.now() - datetime.fromisoformat(created_at)).total_seconds()
+        if elapsed < SENDING_STALE_SECONDS:
+            print(f"Error: 試行 #{aid} はまだ送信中の可能性があります。"
+                  f"{int(SENDING_STALE_SECONDS - elapsed) + 1} 秒ほど待ってから記録してください。")
+            db.close()
+            return
+
+    tweet_id = getattr(args, 'tweet_id', None)
+    if args.posted:
+        if tweet_id and not TWEET_ID_RE.match(tweet_id):
+            print(f"Error: 投稿IDの形式が正しくありません: {tweet_id}")
+            db.close()
+            return
+        new_state = "posted"
+    else:
+        print(f"\n試行 #{aid}:\n  {text}")
+        try:
+            confirm = input(
+                "Xでこの投稿が無いことを確認しましたか？ 未送信として記録すると再送できるようになります (y/N): "
+            ).strip().lower()
+        except EOFError:
+            db.close()
+            return
+        if confirm != 'y':
+            print("キャンセルしました。")
+            db.close()
+            return
+        new_state = "failed"
+        tweet_id = None
+
+    # 確認中に送信処理が結果を書き込んでいたら、手動の記録で上書きしない
+    cur = db.execute(
+        f"UPDATE {ATTEMPTS_TABLE} SET state = ?, tweet_id = COALESCE(?, tweet_id), resolved_by = 'manual', "
+        "updated_at = ? WHERE id = ? AND state = ?",
+        (new_state, tweet_id, datetime.now().isoformat(), aid, state)
+    )
+    if cur.rowcount == 0:
+        db.close()
+        print(f"Error: 試行 #{aid} の状態が変わったため記録しませんでした。attempts で確認してください。")
+        return
+    if new_state == "posted":
+        _insert_post(db, text, article_url=article_url, tone=tone, is_thread=bool(is_thread))
+    db.commit()
+    db.close()
+
+    if ref and ref.startswith("schedule:"):
+        queue_status = "posted" if new_state == "posted" else "pending"
+        qdb = init_queue_db()
+        qdb.execute(
+            f"UPDATE {QUEUE_TABLE} SET status = ? WHERE id = ? AND status = 'unknown'",
+            (queue_status, ref.split(":", 1)[1])
+        )
+        qdb.commit()
+        qdb.close()
+
+    if new_state == "posted":
+        print(f"試行 #{aid} を投稿済みとして記録しました。")
+    else:
+        print(f"試行 #{aid} を未送信として記録しました。同じ内容をもう一度投稿できます。")
 
 
 def cmd_draft_delete(args, config):
@@ -1568,10 +1968,7 @@ def cmd_translate(args, config):
                 if copy_to_clipboard(tweets[idx]):
                     print("クリップボードにコピーしました。")
             else:
-                if run_twitter(config, "post", tweets[idx]):
-                    save_post(tweets[idx])
-                else:
-                    print("Error: 投稿に失敗しました。")
+                publish(config, tweets[idx])
             break
 
 
@@ -1734,11 +2131,7 @@ def cmd_chain(args, config):
             print("キャンセルしました。")
             return
         article_url = post_data.get("url") or None
-        if run_twitter(config, "post", final):
-            save_post(final, article_url=article_url, tone=tone)
-            print("投稿完了！")
-        else:
-            print("Error: 投稿に失敗しました。")
+        publish(config, final, article_url=article_url, tone=tone)
 
 
 # --- Read Operations ---
@@ -1816,21 +2209,15 @@ def cmd_user(args, config):
 # --- Write Operations ---
 
 def cmd_post(args, config):
-    extra = ["post", args.text]
-    if getattr(args, 'reply_to', None):
-        extra += ["--reply-to", args.reply_to]
-    if run_twitter(config, *extra):
-        save_post(args.text)
+    publish(config, args.text, target_id=getattr(args, 'reply_to', None))
 
 
 def cmd_reply(args, config):
-    if run_twitter(config, "reply", args.tweet_id, args.text):
-        save_post(args.text)
+    publish(config, args.text, action="reply", target_id=args.tweet_id)
 
 
 def cmd_quote(args, config):
-    if run_twitter(config, "quote", args.tweet_id, args.text):
-        save_post(args.text)
+    publish(config, args.text, action="quote", target_id=args.tweet_id)
 
 
 def cmd_delete(args, config):
@@ -1937,6 +2324,8 @@ def main():
     history          投稿履歴を表示
     history-clear    投稿履歴をすべて削除
     stats            投稿統計を表示
+    attempts         投稿の試行記録を表示（結果未確認の確認用）
+    attempts-resolve 結果未確認の試行を確認結果で記録
 
   [読み取り]
     feed        タイムライン表示
@@ -2016,6 +2405,21 @@ def main():
     # stats
     p = subparsers.add_parser("stats", help="投稿統計を表示")
     p.set_defaults(func=cmd_stats)
+
+    # attempts
+    p = subparsers.add_parser("attempts", help="投稿の試行記録を表示（結果未確認の確認用）")
+    add_max_flag(p)
+    p.add_argument("--unresolved", action="store_true", help="結果未確認のものだけ表示")
+    p.set_defaults(func=cmd_attempts)
+
+    # attempts-resolve
+    p = subparsers.add_parser("attempts-resolve", help="結果未確認の試行を確認結果で記録")
+    p.add_argument("id", type=int, help="試行ID（attempts で表示される #番号）")
+    group = p.add_mutually_exclusive_group(required=True)
+    group.add_argument("--posted", action="store_true", help="Xで投稿を確認できた")
+    group.add_argument("--not-posted", action="store_true", help="Xに投稿が無いことを確認した（再送できるようになる）")
+    p.add_argument("--tweet-id", metavar="ID", help="確認できた投稿のID（--posted と併用）")
+    p.set_defaults(func=cmd_attempts_resolve)
 
     # improve
     p = subparsers.add_parser("improve", help="下書きテキストをAIで改善")
