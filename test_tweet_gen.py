@@ -423,7 +423,7 @@ class TestScheduleRun(unittest.TestCase):
         args_add = MagicMock(text="Past tweet", at="2020-01-01T00:00")
         tweet_gen.cmd_schedule_add(args_add, {})
 
-        with patch.object(tweet_gen, 'run_twitter') as mock_run:
+        with patch.object(tweet_gen, 'run_twitter', return_value=True) as mock_run:
             args_run = MagicMock(dry_run=False)
             tweet_gen.cmd_schedule_run(args_run, {"twitter_cli_path": "/tmp"})
             mock_run.assert_called_once()
@@ -468,6 +468,22 @@ class TestScheduleRun(unittest.TestCase):
         """キューが空の場合でもエラーにならない"""
         args_run = MagicMock(dry_run=False)
         tweet_gen.cmd_schedule_run(args_run, {})  # エラーなく通る
+
+    def test_run_failure_keeps_pending(self):
+        """投稿失敗時に status が pending のまま残る"""
+        args_add = MagicMock(text="Fail tweet", at="2020-01-01T00:00")
+        tweet_gen.cmd_schedule_add(args_add, {})
+
+        with patch.object(tweet_gen, 'run_twitter', return_value=False):
+            args_run = MagicMock(dry_run=False)
+            tweet_gen.cmd_schedule_run(args_run, {"twitter_cli_path": "/tmp"})
+
+        db = tweet_gen.init_queue_db()
+        row = db.execute(
+            f"SELECT status FROM {tweet_gen.QUEUE_TABLE}"
+        ).fetchone()
+        db.close()
+        self.assertEqual(row[0], "pending")
 
 
 class TestDraftEditAndPost(unittest.TestCase):
@@ -517,7 +533,7 @@ class TestDraftEditAndPost(unittest.TestCase):
         row = db.execute(f"SELECT id FROM {tweet_gen.DRAFTS_TABLE}").fetchone()
         db.close()
 
-        with patch.object(tweet_gen, 'run_twitter'), \
+        with patch.object(tweet_gen, 'run_twitter', return_value=True), \
              patch('builtins.input', return_value='y'):
             args_post = MagicMock(id=row[0], dry_run=False)
             tweet_gen.cmd_draft_post(args_post, {"twitter_cli_path": "/tmp"})
@@ -538,6 +554,25 @@ class TestDraftEditAndPost(unittest.TestCase):
 
         args_post = MagicMock(id=row[0], dry_run=True)
         tweet_gen.cmd_draft_post(args_post, {})
+
+        db = tweet_gen.init_drafts_db()
+        remaining = db.execute(f"SELECT id FROM {tweet_gen.DRAFTS_TABLE}").fetchall()
+        db.close()
+        self.assertEqual(len(remaining), 1)
+
+    def test_draft_post_failure_keeps_draft(self):
+        """投稿失敗時に下書きが保持される"""
+        args_save = MagicMock(text="Fail post", tone=None)
+        tweet_gen.cmd_draft_save(args_save, {})
+
+        db = tweet_gen.init_drafts_db()
+        row = db.execute(f"SELECT id FROM {tweet_gen.DRAFTS_TABLE}").fetchone()
+        db.close()
+
+        with patch.object(tweet_gen, 'run_twitter', return_value=False), \
+             patch('builtins.input', return_value='y'):
+            args_post = MagicMock(id=row[0], dry_run=False)
+            tweet_gen.cmd_draft_post(args_post, {"twitter_cli_path": "/tmp"})
 
         db = tweet_gen.init_drafts_db()
         remaining = db.execute(f"SELECT id FROM {tweet_gen.DRAFTS_TABLE}").fetchall()

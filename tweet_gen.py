@@ -29,17 +29,20 @@ def load_config():
         sys.exit(1)
 
 
+CONFIG_FREE_CMDS = (
+    "history", "history-clear", "stats",
+    "schedule-add", "schedule-list", "schedule-remove",
+    "draft-save", "draft-list", "draft-edit", "draft-delete",
+)
+
+
 def validate_config(config, command):
     """コマンドに応じた設定バリデーション"""
     errors = []
     warnings = []
 
     # twitter_cli_path は全コマンドで必要（history 系除く）
-    config_free_cmds = (
-        "history", "history-clear", "stats",
-        "schedule-add", "schedule-list", "schedule-remove",
-        "draft-save", "draft-list", "draft-edit", "draft-delete",
-    )
+    config_free_cmds = CONFIG_FREE_CMDS
     if command not in config_free_cmds:
         tcp = config.get("twitter_cli_path", "").strip()
         if not tcp:
@@ -134,7 +137,10 @@ def edit_tweet(tweet):
             f.write(tweet)
             tmppath = f.name
         try:
-            subprocess.run([editor, tmppath])
+            result = subprocess.run([editor, tmppath])
+            if result.returncode != 0:
+                print("Warning: エディタがエラーで終了しました。元のテキストを使用します。")
+                return tweet
             with open(tmppath, 'r', encoding='utf-8') as f:
                 return f.read().strip()
         finally:
@@ -173,19 +179,22 @@ def _resolve_twitter_cli_dir(config):
 
 
 def run_twitter(config, *args):
-    """twitter-cli の任意のコマンドを実行する"""
+    """twitter-cli の任意のコマンドを実行する。成功時 True、失敗時 False を返す"""
     twitter_cli_dir = _resolve_twitter_cli_dir(config)
     cmd = ["uv", "run", "twitter"] + list(args)
     env = get_twitter_env(config)
     try:
-        subprocess.run(cmd, cwd=twitter_cli_dir, env=env)
+        result = subprocess.run(cmd, cwd=twitter_cli_dir, env=env)
+        return result.returncode == 0
     except FileNotFoundError:
         print("Error: 'uv' コマンドが見つかりません。uv をインストールしてください。")
         sys.exit(1)
 
 
-def run_twitter_capture(config, *args):
-    """twitter-cli を実行し、stdout をキャプチャして返す（スレッド投稿用）"""
+def run_twitter_capture(config, *args, quiet=False):
+    """twitter-cli を実行し、stdout をキャプチャして返す（スレッド投稿用）。
+    quiet=True の場合、stdout をコンソールに出力しない（JSON パース前提の呼び出し用）。
+    失敗時は None を返す。"""
     twitter_cli_dir = _resolve_twitter_cli_dir(config)
     cmd = ["uv", "run", "twitter"] + list(args)
     env = get_twitter_env(config)
@@ -194,9 +203,12 @@ def run_twitter_capture(config, *args):
             cmd, cwd=twitter_cli_dir, env=env,
             capture_output=True, text=True, encoding="utf-8"
         )
-        print(result.stdout, end="")
+        if not quiet:
+            print(result.stdout, end="")
         if result.stderr:
             print(result.stderr, end="", file=sys.stderr)
+        if result.returncode != 0:
+            return None
         return result.stdout
     except FileNotFoundError:
         print("Error: 'uv' コマンドが見つかりません。uv をインストールしてください。")
@@ -236,7 +248,9 @@ def get_post_data(slug, content, config):
 def get_posted_urls():
     """履歴にある全URLのセットを返す"""
     db = init_db()
-    rows = db.execute("SELECT DISTINCT article_url FROM posts WHERE article_url IS NOT NULL").fetchall()
+    rows = db.execute(
+        "SELECT DISTINCT article_url FROM posts WHERE article_url IS NOT NULL AND article_url != ''"
+    ).fetchall()
     db.close()
     return {row[0] for row in rows}
 
@@ -461,8 +475,10 @@ def cmd_generate(args, config):
                 print(f"[{timestamp}] クリップボードにコピーしました ({len(tweet)}文字):\n{tweet}")
             return
         print(f"[{timestamp}] Posting to Twitter ({len(tweet)}文字):\n{tweet}")
-        run_twitter(config, "post", tweet)
-        save_post(tweet, article_url=article_url, tone=tone)
+        if run_twitter(config, "post", tweet):
+            save_post(tweet, article_url=article_url, tone=tone)
+        else:
+            print("Error: 投稿に失敗しました。")
         return
 
     label = topic or post_data.get('title') or post_data.get('url') or "Free-form"
@@ -517,8 +533,10 @@ def cmd_generate(args, config):
             print(f"  無効な入力です。")
             continue
         if 0 <= idx < len(tweets):
-            run_twitter(config, "post", tweets[idx])
-            save_post(tweets[idx], article_url=article_url, tone=tone)
+            if run_twitter(config, "post", tweets[idx]):
+                save_post(tweets[idx], article_url=article_url, tone=tone)
+            else:
+                print("Error: 投稿に失敗しました。")
             break
         else:
             print(f"  範囲外です。1〜{len(tweets)} の番号を指定してください。")
@@ -621,22 +639,32 @@ def cmd_generate_thread(args, config):
     # スレッド投稿: 最初のツイートを投稿し、以降はリプライチェーン
     print(f"\n[1/{len(tweets)}] 投稿中...")
     output = run_twitter_capture(config, "post", tweets[0])
+    if output is None:
+        print("Error: 最初のツイートの投稿に失敗しました。スレッドを中断します。")
+        return
     save_post(tweets[0], article_url=article_url, tone=tone, is_thread=True)
-    prev_id = extract_tweet_id(output) if output else None
+    prev_id = extract_tweet_id(output)
 
+    posted = 1
     for i, tweet in enumerate(tweets[1:], 2):
         print(f"[{i}/{len(tweets)}] 投稿中...")
         if prev_id:
             output = run_twitter_capture(config, "reply", prev_id, tweet)
-            new_id = extract_tweet_id(output) if output else None
+            if output is None:
+                print(f"  Error: [{i}/{len(tweets)}] の投稿に失敗しました。スキップします。")
+                continue
+            new_id = extract_tweet_id(output)
             if new_id:
                 prev_id = new_id
         else:
             print("  Warning: 前のツイートIDが取得できなかったため、通常投稿します。")
-            run_twitter(config, "post", tweet)
+            if not run_twitter(config, "post", tweet):
+                print(f"  Error: [{i}/{len(tweets)}] の投稿に失敗しました。スキップします。")
+                continue
         save_post(tweet, article_url=article_url, tone=tone, is_thread=True)
+        posted += 1
 
-    print(f"\nスレッド投稿完了 ({len(tweets)} tweets)")
+    print(f"\nスレッド投稿完了 ({posted}/{len(tweets)} tweets)")
 
 
 # --- Batch Generation ---
@@ -698,8 +726,10 @@ def cmd_generate_batch(args, config):
             print(f"  [{timestamp}] [dry-run] ({len(tweet)}文字): {tweet[:80]}...")
         else:
             print(f"  [{timestamp}] Posting ({len(tweet)}文字): {tweet[:80]}...")
-            run_twitter(config, "post", tweet)
-            save_post(tweet, article_url=article_url, tone=tone)
+            if run_twitter(config, "post", tweet):
+                save_post(tweet, article_url=article_url, tone=tone)
+            else:
+                print(f"  Error: 投稿に失敗しました。")
 
     status = "プレビュー" if dry_run else "投稿"
     print(f"\nバッチ{status}完了: {len(targets)} 件")
@@ -877,8 +907,10 @@ def cmd_improve(args, config):
                 copy_to_clipboard(text)
                 print("元のテキストをクリップボードにコピーしました。")
             else:
-                run_twitter(config, "post", text)
-                save_post(text)
+                if run_twitter(config, "post", text):
+                    save_post(text)
+                else:
+                    print("Error: 投稿に失敗しました。")
             break
 
         edit_match = re.match(r'^e(\d+)$', choice.lower())
@@ -906,8 +938,10 @@ def cmd_improve(args, config):
                 copy_to_clipboard(tweets[idx])
                 print("クリップボードにコピーしました。")
             else:
-                run_twitter(config, "post", tweets[idx])
-                save_post(tweets[idx], tone=tone)
+                if run_twitter(config, "post", tweets[idx]):
+                    save_post(tweets[idx], tone=tone)
+                else:
+                    print("Error: 投稿に失敗しました。")
             break
 
 
@@ -919,7 +953,7 @@ def cmd_reply_suggest(args, config):
 
     # ツイート内容を取得
     print(f"ツイート {tweet_id} を取得中...")
-    tweet_content = run_twitter_capture(config, "tweet", tweet_id, "--json")
+    tweet_content = run_twitter_capture(config, "tweet", tweet_id, "--json", quiet=True)
     if not tweet_content:
         print("Error: ツイートの取得に失敗しました。")
         sys.exit(1)
@@ -989,8 +1023,10 @@ def cmd_reply_suggest(args, config):
         except ValueError:
             continue
         if 0 <= idx < len(replies):
-            run_twitter(config, "reply", tweet_id, replies[idx])
-            save_post(replies[idx])
+            if run_twitter(config, "reply", tweet_id, replies[idx]):
+                save_post(replies[idx])
+            else:
+                print("Error: リプライに失敗しました。")
             break
 
 
@@ -1006,7 +1042,7 @@ def cmd_digest(args, config):
         extra += ["-t", feed_type]
 
     print(f"タイムライン取得中 (最大 {max_tweets} 件)...")
-    feed_output = run_twitter_capture(config, *extra)
+    feed_output = run_twitter_capture(config, *extra, quiet=True)
 
     if not feed_output:
         print("Error: タイムラインの取得に失敗しました。")
@@ -1056,7 +1092,7 @@ def cmd_engage(args, config):
 
     for keyword in keywords:
         print(f"\n検索中: \"{keyword}\" ...")
-        search_output = run_twitter_capture(config, "search", keyword, "-t", "Latest", "--max", str(max_count), "--json")
+        search_output = run_twitter_capture(config, "search", keyword, "-t", "Latest", "--max", str(max_count), "--json", quiet=True)
 
         if not search_output:
             print(f"  検索結果なし。")
@@ -1173,8 +1209,10 @@ def cmd_recycle(args, config):
         except ValueError:
             continue
         if 0 <= idx < len(tweets):
-            run_twitter(config, "post", tweets[idx])
-            save_post(tweets[idx], tone=tone)
+            if run_twitter(config, "post", tweets[idx]):
+                save_post(tweets[idx], tone=tone)
+            else:
+                print("Error: 投稿に失敗しました。")
             break
 
 
@@ -1269,10 +1307,12 @@ def cmd_schedule_run(args, config):
             print(f"[{timestamp}] [dry-run] [{qid}] {text[:80]}...")
         else:
             print(f"[{timestamp}] Posting [{qid}]: {text[:80]}...")
-            run_twitter(config, "post", text)
-            db.execute(f"UPDATE {QUEUE_TABLE} SET status = 'posted' WHERE id = ?", (qid,))
-            db.commit()
-            save_post(text)
+            if run_twitter(config, "post", text):
+                db.execute(f"UPDATE {QUEUE_TABLE} SET status = 'posted' WHERE id = ?", (qid,))
+                db.commit()
+                save_post(text)
+            else:
+                print(f"  Error: [{qid}] の投稿に失敗しました。")
 
     status = "プレビュー" if dry_run else "投稿"
     print(f"\n{len(rows)} 件 {status}完了")
@@ -1397,12 +1437,15 @@ def cmd_draft_post(args, config):
         db.close()
         return
 
-    run_twitter(config, "post", text)
-    save_post(text, tone=tone)
-    db.execute(f"DELETE FROM {DRAFTS_TABLE} WHERE id = ?", (did,))
-    db.commit()
-    db.close()
-    print("投稿完了。下書きを削除しました。")
+    if run_twitter(config, "post", text):
+        save_post(text, tone=tone)
+        db.execute(f"DELETE FROM {DRAFTS_TABLE} WHERE id = ?", (did,))
+        db.commit()
+        db.close()
+        print("投稿完了。下書きを削除しました。")
+    else:
+        db.close()
+        print("Error: 投稿に失敗しました。下書きは保持されます。")
 
 
 def cmd_draft_delete(args, config):
@@ -1429,7 +1472,7 @@ def cmd_analyze(args, config):
     max_tweets = getattr(args, 'max', 20) or 20
 
     print(f"@{username} のツイートを取得中 (最大 {max_tweets} 件)...")
-    output = run_twitter_capture(config, "user-posts", username, "--max", str(max_tweets), "--json")
+    output = run_twitter_capture(config, "user-posts", username, "--max", str(max_tweets), "--json", quiet=True)
 
     if not output:
         print("Error: ツイートの取得に失敗しました。")
@@ -1525,8 +1568,10 @@ def cmd_translate(args, config):
                 if copy_to_clipboard(tweets[idx]):
                     print("クリップボードにコピーしました。")
             else:
-                run_twitter(config, "post", tweets[idx])
-                save_post(tweets[idx])
+                if run_twitter(config, "post", tweets[idx]):
+                    save_post(tweets[idx])
+                else:
+                    print("Error: 投稿に失敗しました。")
             break
 
 
@@ -1538,7 +1583,7 @@ def cmd_trending(args, config):
 
     print(f"\"{query}\" の最新ツイートを取得中 (最大 {max_tweets} 件)...")
     output = run_twitter_capture(
-        config, "search", query, "-t", "Latest", "--max", str(max_tweets), "--json"
+        config, "search", query, "-t", "Latest", "--max", str(max_tweets), "--json", quiet=True
     )
 
     if not output:
@@ -1689,21 +1734,22 @@ def cmd_chain(args, config):
             print("キャンセルしました。")
             return
         article_url = post_data.get("url") or None
-        run_twitter(config, "post", final)
-        save_post(final, article_url=article_url, tone=tone)
-        print("投稿完了！")
+        if run_twitter(config, "post", final):
+            save_post(final, article_url=article_url, tone=tone)
+            print("投稿完了！")
+        else:
+            print("Error: 投稿に失敗しました。")
 
 
 # --- Read Operations ---
 
 def _build_twitter_args(args, command, positional=None):
     """Read系コマンドの共通引数を組み立てるヘルパー"""
-    extra = []
-    if getattr(args, 'compact', False):
-        extra.append("-c")
-    extra.append(command)
+    extra = [command]
     if positional:
         extra += positional
+    if getattr(args, 'compact', False):
+        extra.append("-c")
     if getattr(args, 'type', None):
         extra += ["-t", args.type]
     if getattr(args, 'max', None):
@@ -1773,16 +1819,18 @@ def cmd_post(args, config):
     extra = ["post", args.text]
     if getattr(args, 'reply_to', None):
         extra += ["--reply-to", args.reply_to]
-    run_twitter(config, *extra)
-    save_post(args.text)
+    if run_twitter(config, *extra):
+        save_post(args.text)
 
 
 def cmd_reply(args, config):
-    run_twitter(config, "reply", args.tweet_id, args.text)
+    if run_twitter(config, "reply", args.tweet_id, args.text):
+        save_post(args.text)
 
 
 def cmd_quote(args, config):
-    run_twitter(config, "quote", args.tweet_id, args.text)
+    if run_twitter(config, "quote", args.tweet_id, args.text):
+        save_post(args.text)
 
 
 def cmd_delete(args, config):
@@ -1942,6 +1990,8 @@ def main():
     p.add_argument("--dry-run", action="store_true", help="投稿せずプレビューのみ")
     p.add_argument("--clipboard", action="store_true", help="投稿せずクリップボードにコピー")
     p.add_argument("--count", type=int, default=4, metavar="N", help="スレッドのツイート数 (デフォルト: 4)")
+    p.add_argument("--auto", action="store_true", help="自動でランダム選択")
+    p.add_argument("--force", action="store_true", help="重複チェックをスキップ")
     p.set_defaults(func=cmd_generate_thread)
 
     # generate-batch
@@ -2242,12 +2292,7 @@ def main():
         return
 
     # config 不要なコマンド（SQLiteのみで完結）
-    config_free = (
-        "history", "history-clear", "stats",
-        "schedule-add", "schedule-list", "schedule-remove",
-        "draft-save", "draft-list", "draft-edit", "draft-delete",
-    )
-    if args.command in config_free:
+    if args.command in CONFIG_FREE_CMDS:
         if not hasattr(args, 'func'):
             parser.print_help()
             return
