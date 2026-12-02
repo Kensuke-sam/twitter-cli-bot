@@ -1,0 +1,262 @@
+{
+  "meta": {
+    "created_at": "2026-12-02T16:16:31",
+    "articles": 10,
+    "ais": [
+      "claude",
+      "codex"
+    ],
+    "models": {
+      "claude": "claude-sonnet-5-5",
+      "codex": "gpt-5.6-sol"
+    },
+    "cli_versions": {
+      "claude": "2.1.334 (Claude Code)",
+      "codex": "codex-cli 0.164.0"
+    },
+    "prompt_label": "built-in",
+    "prompt_template": "built-in default",
+    "site_name": null,
+    "timeout_s": 240,
+    "git_commit": "d4d62d1",
+    "git_dirty": true,
+    "sources": [
+      "evals/results/2026-12-02-built-in",
+      "evals/results/2026-12-02-sample-config"
+    ]
+  },
+  "rows": [
+    {
+      "ai": "claude",
+      "model": "claude-sonnet-5-5",
+      "prompt": "built-in",
+      "articles": 10,
+      "errors": 0,
+      "five_drafts": 10,
+      "drafts": 50,
+      "over_limit": 0,
+      "link_not_once": 5,
+      "extra_urls": 0,
+      "unsupported_numbers": 1,
+      "no_key_term": 6,
+      "median_weighted_length": 123.5,
+      "max_weighted_length": 165,
+      "median_latency_s": 15.1
+    },
+    {
+      "ai": "codex",
+      "model": "gpt-5.6-sol",
+      "prompt": "built-in",
+      "articles": 10,
+      "errors": 0,
+      "five_drafts": 10,
+      "drafts": 50,
+      "over_limit": 0,
+      "link_not_once": 0,
+      "extra_urls": 0,
+      "unsupported_numbers": 4,
+      "no_key_term": 8,
+      "median_weighted_length": 150.0,
+      "max_weighted_length": 186,
+      "median_latency_s": 47.4
+    },
+    {
+      "ai": "claude",
+      "model": "claude-sonnet-5-5",
+      "prompt": "sample-config",
+      "articles": 10,
+      "errors": 0,
+      "five_drafts": 10,
+      "drafts": 50,
+      "over_limit": 0,
+      "link_not_once": 0,
+      "extra_urls": 0,
+      "unsupported_numbers": 5,
+      "no_key_term": 3,
+      "median_weighted_length": 114.0,
+      "max_weighted_length": 153,
+      "median_latency_s": 21.5
+    },
+    {
+      "ai": "codex",
+      "model": "gpt-5.6-sol",
+      "prompt": "sample-config",
+      "articles": 10,
+      "errors": 0,
+      "five_drafts": 10,
+      "drafts": 50,
+      "over_limit": 0,
+      "link_not_once": 0,
+      "extra_urls": 0,
+      "unsupported_numbers": 8,
+      "no_key_term": 9,
+      "median_weighted_length": 162.0,
+      "max_weighted_length": 202,
+      "median_latency_s": 52.5
+    }
+  ],
+  "flagged": [
+    {
+      "ai": "claude",
+      "prompt": "built-in",
+      "article_id": "en-release",
+      "reasons": [
+        "記事にない数字: 1"
+      ],
+      "text": "ノート1万件のテストライブラリで、インデックスは1.7より27%小さくなりました。多くの検索は50ms未満で返ります。Lumen Notes 1.8 https://example.com/blog/lumen-notes-1-8"
+    },
+    {
+      "ai": "codex",
+      "prompt": "built-in",
+      "article_id": "ja-event",
+      "reasons": [
+        "記事にない数字: 0"
+      ],
+      "text": "1/18 13:00〜16:00、オンライン勉強会「小さなチームのLLM評価」を開催します。参加無料・定員80名。申込は1/11まで。録画は参加者限定です。 https://example.com/events/small-team-llm-eval"
+    },
+    {
+      "ai": "codex",
+      "prompt": "built-in",
+      "article_id": "ja-event",
+      "reasons": [
+        "記事にない数字: 0"
+      ],
+      "text": "評価データはどう作る？自動チェックと人の確認はどう分ける？毎週の評価をどう定着させる？小さなチーム向けのLLM評価勉強会です。1/18 13:00〜16:00、オンライン・無料。 https://example.com/events/small-team-llm-eval"
+    },
+    {
+      "ai": "codex",
+      "prompt": "built-in",
+      "article_id": "en-release",
+      "reasons": [
+        "記事にない数字: 1"
+      ],
+      "text": "1万件のノートを使ったテストでは、Lumen Notes 1.8の索引サイズが1.7比で27%減。多くの検索が50ms未満に。オフライン検索をより軽快に使えます。 https://example.com/blog/lumen-notes-1-8"
+    },
+    {
+      "ai": "codex",
+      "prompt": "built-in",
+      "article_id": "en-oss",
+      "reasons": [
+        "記事にない数字: 1, 4"
+      ],
+      "text": "短いコントリビューションガイドを追加した結果、大幅な修正が必要なPRは約半数から約4分の1へ。小さなドキュメントが貢献しやすさを大きく変えた事例です。 https://example.com/blog/three-years-oss"
+    },
+    {
+      "ai": "claude",
+      "prompt": "sample-config",
+      "article_id": "ja-tutorial",
+      "reasons": [
+        "記事にない数字: 15"
+      ],
+      "text": "5万件を超えたSQLiteは、インデックスなしだと毎回全行を読みます。article_url列に足すだけで約15倍速くなりました。 https://example.com/blog/sqlite-history-index"
+    },
+    {
+      "ai": "codex",
+      "prompt": "sample-config",
+      "article_id": "ja-postmortem",
+      "reasons": [
+        "記事にない数字: 0"
+      ],
+      "text": "二重請求は0件でした。一方で、決済APIのエラー率は最大12%、影響注文は約1,800件。事実を数字で示し、証明書更新漏れの原因と再発防止策を振り返ります。 https://example.com/blog/payment-api-incident-1203"
+    },
+    {
+      "ai": "codex",
+      "prompt": "sample-config",
+      "article_id": "ja-tutorial",
+      "reasons": [
+        "記事にない数字: 15"
+      ],
+      "text": "120ms→8ms。SQLiteのURL検索は、インデックス1本で15倍速くなりました。投稿履歴5万件で起きた遅延を、CREATE INDEXの実例で解説します。 https://example.com/blog/sqlite-history-index"
+    },
+    {
+      "ai": "claude",
+      "prompt": "sample-config",
+      "article_id": "ja-security",
+      "reasons": [
+        "記事にない数字: 1, 4"
+      ],
+      "text": "ログインの問い合わせを4分の1に。社内ツールにパスキーを入れて半年、その記録。 https://example.com/blog/passkey-six-months"
+    },
+    {
+      "ai": "claude",
+      "prompt": "sample-config",
+      "article_id": "en-release",
+      "reasons": [
+        "記事にない数字: 1"
+      ],
+      "text": "検証用の1万ノートでも、ほとんどの検索が50ms未満。Lumen Notes 1.8は端末内のインデックスで検索します。 https://example.com/blog/lumen-notes-1-8"
+    },
+    {
+      "ai": "claude",
+      "prompt": "sample-config",
+      "article_id": "en-release",
+      "reasons": [
+        "記事にない数字: 1"
+      ],
+      "text": "インデックス形式を刷新。1万ノートの検証で、1.7より27%小さくなりました。Lumen Notes 1.8のオフライン検索。 https://example.com/blog/lumen-notes-1-8"
+    },
+    {
+      "ai": "claude",
+      "prompt": "sample-config",
+      "article_id": "en-oss",
+      "reasons": [
+        "記事にない数字: 1"
+      ],
+      "text": "2 maintainers, 1 release every 6 weeks. A light process keeps a small library alive. https://example.com/blog/three-years-oss"
+    },
+    {
+      "ai": "codex",
+      "prompt": "sample-config",
+      "article_id": "ja-learning",
+      "reasons": [
+        "記事にない数字: 0"
+      ],
+      "text": "2か月作り込んでも、公開は0回。3か月目から毎週金曜に小さく出すと、利用者の声を聞けるようになりました。個人開発で最優先すべきは、完成度より公開頻度です。 https://example.com/blog/six-months-side-project"
+    },
+    {
+      "ai": "codex",
+      "prompt": "sample-config",
+      "article_id": "ja-learning",
+      "reasons": [
+        "記事にない数字: 0"
+      ],
+      "text": "利用者の声は、公開しなければ集まらない。最初の2か月は作り込みすぎて公開0回。毎週金曜に公開すると決めてから、利用者の声を聞けるようになりました。 https://example.com/blog/six-months-side-project"
+    },
+    {
+      "ai": "codex",
+      "prompt": "sample-config",
+      "article_id": "ja-security",
+      "reasons": [
+        "記事にない数字: 8"
+      ],
+      "text": "パスキーは「全員一斉導入」が正解ではありません。対応端末92%から始め、残り8%はパスワード＋確認コードを継続しました。https://example.com/blog/passkey-six-months"
+    },
+    {
+      "ai": "codex",
+      "prompt": "sample-config",
+      "article_id": "en-support",
+      "reasons": [
+        "記事にない数字: 3"
+      ],
+      "text": "問い合わせの約3件に1件は請求関連でした。1,200件を読み、請求31%、ログイン18%と判明。改善は件数の多い詰まりから始めます。 https://example.com/blog/support-ticket-review"
+    },
+    {
+      "ai": "codex",
+      "prompt": "sample-config",
+      "article_id": "en-oss",
+      "reasons": [
+        "記事にない数字: 25, 50"
+      ],
+      "text": "OSS運営で最も効いたのは、大機能ではなく短いCONTRIBUTINGガイドでした。導入後、大幅修正が必要なPRは約50%→25%に半減。小さなルールが開発を加速します。 https://example.com/blog/three-years-oss"
+    },
+    {
+      "ai": "codex",
+      "prompt": "sample-config",
+      "article_id": "en-oss",
+      "reasons": [
+        "記事にない数字: 1, 4"
+      ],
+      "text": "OSSはコードだけでは育ちません。短い貢献ガイドを置いた結果、マージ前に大幅修正が必要なPRは約半数から約4分の1へ。参加しやすさは文書で変わります。 https://example.com/blog/three-years-oss"
+    }
+  ]
+}

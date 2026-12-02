@@ -119,7 +119,9 @@ Successfully posted!
 - **Chain workflow** (`chain`) — generate → improve → post/schedule in one command
 - **Draft management** (`draft-save/list/edit/post/delete`) — local draft storage with SQLite
 - **Schedule queue** (`schedule-add/list/run/remove`) — queue tweets for timed posting via cron
-- **Character count** — displays character count per tweet, warns if >280
+- **Double-post protection** — every send is recorded before it goes out; when the result is unknown (timeout, no tweet ID), the bot never re-sends on its own (`attempts`, `attempts-resolve`)
+- **Character count** — shows X's weighted count per tweet (CJK counts as 2, URLs as 23) and refuses to send drafts over 280
+- **Generation evaluation** (`tweet_eval.py`) — run the AI backends on fixed articles and count drafts that are too long, miss the link, or contain numbers that are not in the article
 - **Dry-run mode** (`--dry-run`) — preview without posting
 - **Clipboard mode** (`--clipboard`) — copy to clipboard instead of posting
 - **Edit before posting** — modify generated tweets inline or via `$EDITOR`
@@ -397,6 +399,41 @@ To auto-post scheduled tweets via cron:
 */5 * * * * cd ~/twitter-cli-bot && ./tweet.sh schedule-run >> bot.log 2>&1
 ```
 
+If the result of a scheduled post is unknown, the item is marked as such and is not sent again on the next run. `schedule-list` shows it in a separate section until you record the result with `attempts-resolve`. An item whose send was interrupted, or that has the same text as a post whose result is unknown, stays pending and is skipped with an error on every run until that attempt is recorded.
+
+### Double-post protection
+
+The bot posts through twitter-cli, so it cannot always tell whether a post went through. A timeout, or a response without a tweet ID, can still mean the post is live. Retrying in that case is how double posts happen.
+
+Before sending, the bot records the attempt in `history.db`. After sending, it gives the attempt one of these states:
+
+| State | When | Next time |
+|---|---|---|
+| `posted` | twitter-cli exited with 0 and returned a tweet ID | The same text to the same target is refused |
+| `failed` | twitter-cli reported that nothing was sent (`not_authenticated`, `invalid_input`, `rate_limited`) | Can be retried |
+| `unknown` | Anything else: timeout, no tweet ID, output that could not be parsed | Not sent again until you record the result |
+| `sending` | The process stopped during the send (crash, kill) | Treated like `unknown`. `attempts-resolve` accepts it only after 4 minutes, so a send that is still running is not overwritten |
+
+- For posts generated from an article, the block also applies to the article URL, because AI drafts differ every time. `--auto` and `generate-batch` skip such articles, and `--force` does not override the block.
+- `generate-batch` and threads stop at the first `unknown` result.
+- The check and the record happen in one SQLite transaction (`BEGIN IMMEDIATE`), so two cron runs that overlap cannot both send the same text.
+- Drafts over 280 (X's weighted count) are refused before sending.
+
+To check and record the result:
+
+```bash
+# List attempts whose result is unknown
+./tweet.sh attempts --unresolved
+
+# The post is on X
+./tweet.sh attempts-resolve 12 --posted --tweet-id 1234567890123456789
+
+# The post is not on X (allows a retry; asks for confirmation)
+./tweet.sh attempts-resolve 12 --not-posted
+```
+
+twitter-cli can retry a request by itself in some fallback paths. That happens below this tool and is not covered here.
+
 ### Read operations
 
 ```bash
@@ -447,6 +484,64 @@ Post automatically 3 times a day using a random article:
 0 9,12,18 * * * cd ~/twitter-cli-bot && ./tweet.sh generate --auto >> bot.log 2>&1
 ```
 
+`--auto` skips articles that were already posted and articles whose last post has an unknown result, so a cron run that overlaps or repeats does not post the same article twice. Check the unknown ones with `./tweet.sh attempts --unresolved` (see [Double-post protection](#double-post-protection)).
+
+---
+
+## Evaluation
+
+`tweet_eval.py` runs the AI backends on 10 fixed articles and checks every draft automatically. It never posts.
+
+```bash
+# Built-in prompt, Claude and Codex
+python3 tweet_eval.py run --ai claude --ai codex --model codex=gpt-5.6-sol
+
+# Use the prompt_template from a config file, under its own label
+python3 tweet_eval.py run --ai claude --config config.json.sample --prompt-label sample-config
+
+# Re-score saved outputs without calling the AI again (several runs can be combined)
+python3 tweet_eval.py score evals/results/<run1> evals/results/<run2> --out evals/results/<combined>
+```
+
+Each run writes `raw.jsonl` (raw AI output), `meta.json` (CLI versions, prompt, git commit), `summary.json`, and `summary.md`.
+
+### What is checked
+
+| Check | What it counts |
+|---|---|
+| Five drafts | Articles whose output parsed into 5 drafts |
+| Over 280 | Drafts whose X weighted count is over 280 |
+| Link not exactly once | Drafts where the article URL appears 0 times or more than once (a URL without `https://` also counts) |
+| Extra URL | Drafts with a URL other than the article's |
+| Number not in the article | Drafts with a number that is not in the article title or text (after normalizing full-width digits, commas, and leading zeros) |
+| No key term | Drafts that mention none of the article's key terms (`key_terms`) |
+
+The weighted count was compared with twitter-text 3.1.0 on 105 strings, and 103 matched. The 2 that differ are emoji sequences (ZWJ, skin tone), which this tool counts higher than X does.
+
+### Results (2026-12-02)
+
+Claude (`claude-sonnet-5-5`, Claude Code 2.1.334) and Codex (`gpt-5.6-sol`, codex-cli 0.164.0) wrote 5 drafts for each of the 10 articles, with two prompts: the built-in default and the `prompt_template` in `config.json.sample`.
+
+| AI | Prompt | Five drafts | Over 280 | Link not exactly once | Extra URL | Number not in the article | No key term | Median weighted length | Median response (s) |
+|---|---|---|---|---|---|---|---|---|---|
+| claude | built-in | 10/10 | 0/50 | 5/50 | 0/50 | 1/50 | 6/50 | 123.5 | 15.1 |
+| codex | built-in | 10/10 | 0/50 | 0/50 | 0/50 | 4/50 | 8/50 | 150 | 47.4 |
+| claude | sample-config | 10/10 | 0/50 | 0/50 | 0/50 | 5/50 | 3/50 | 114 | 21.5 |
+| codex | sample-config | 10/10 | 0/50 | 0/50 | 0/50 | 8/50 | 9/50 | 162 | 52.5 |
+
+- With the built-in prompt, Claude left the link out of all 5 drafts for one article (`ja-tutorial`). With the sample-config prompt, no draft missed the link.
+- Each of the 18 drafts flagged for numbers was checked against its article. None had a made-up number. 13 wrote the same value another way (10,000 as 1万, "no orders" as 0件, "about a quarter" as 4分の1). The other 5 used a value calculated from the article (120 ms → 8 ms as "15倍", 92% as "the other 8%", 31% as "about 1 in 3"). The calculations are correct, but the article does not say them, so a person still has to decide whether they are acceptable.
+
+Full table and every flagged draft: [`evals/results/2026-12-02/summary.md`](evals/results/2026-12-02/summary.md).
+
+### Limitations
+
+- The articles are synthetic, written for this evaluation (`evals/fixtures/articles.json`). 10 articles are enough to catch a broken prompt, not to rank models.
+- The evaluation gives the article text to the AI. The `generate` command passes only the URL, so in real use the result also depends on whether the AI CLI can read the page.
+- Each AI CLI also reads its own global settings and instructions (for example `~/.claude/CLAUDE.md`), which can change the output.
+- The number check is strict. Writing "half a year" as "6 months" is flagged. `summary.md` lists every flagged draft for a person to read; the checks find candidates and do not decide.
+- Gemini is not in these results because the Gemini CLI was not signed in on the machine that ran them.
+
 ---
 
 ## Security Notes
@@ -464,9 +559,15 @@ Post automatically 3 times a day using a random article:
 twitter-cli-bot/
 ├── tweet.sh            # Entry point
 ├── tweet_gen.py        # All subcommand logic
+├── tweet_eval.py       # Generation evaluation (never posts)
+├── test_tweet_gen.py   # Tests for tweet_gen.py
+├── test_tweet_eval.py  # Tests for tweet_eval.py
+├── evals/
+│   ├── fixtures/       # Synthetic articles used by the evaluation
+│   └── results/        # Evaluation outputs
 ├── config.json.sample  # Configuration template
 ├── config.json         # Your local config (gitignored)
-└── history.db          # Post history (gitignored, auto-created)
+└── history.db          # Post history and send attempts (gitignored, auto-created)
 ```
 
 ---

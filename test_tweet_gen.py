@@ -1115,6 +1115,50 @@ class TestAttemptsResolve(TempDbTestCase):
         self.assertEqual(self.attempts()[0][1], "unknown")
 
 
+class TestAiCliCommand(unittest.TestCase):
+    """build_ai_cli_command のテスト"""
+
+    def test_claude_uses_print_mode(self):
+        self.assertEqual(tweet_gen.build_ai_cli_command("claude", "P"), ["claude", "-p", "P"])
+        self.assertEqual(tweet_gen.build_ai_cli_command("claude", "P", "m1"),
+                         ["claude", "-p", "--model", "m1", "P"])
+
+    def test_codex_uses_read_only_exec(self):
+        self.assertEqual(
+            tweet_gen.build_ai_cli_command("codex", "P", "m2"),
+            ["codex", "exec", "--skip-git-repo-check", "-s", "read-only", "-m", "m2", "P"]
+        )
+
+    def test_gemini_keeps_positional_prompt(self):
+        self.assertEqual(tweet_gen.build_ai_cli_command("gemini", "P"), ["gemini", "P"])
+
+    def test_call_ai_cli_raises_on_failure(self):
+        with patch('subprocess.run', side_effect=FileNotFoundError):
+            with self.assertRaises(tweet_gen.AICLIError):
+                tweet_gen.call_ai_cli("gemini", "P")
+
+
+class TestBuildGenerationPrompt(unittest.TestCase):
+    """build_generation_prompt のテスト"""
+
+    def test_source_text_is_appended(self):
+        prompt = tweet_gen.build_generation_prompt(
+            {"url": "https://example.com/a", "title": "T", "source_text": "本文です"}, {}
+        )
+        self.assertIn("URL: https://example.com/a", prompt)
+        self.assertIn("記事タイトル: T", prompt)
+        self.assertTrue(prompt.endswith("記事本文:\n本文です"))
+
+    def test_without_source_text_is_unchanged(self):
+        prompt = tweet_gen.build_generation_prompt({"url": "https://example.com/a", "title": ""}, {})
+        self.assertNotIn("記事本文", prompt)
+
+    def test_topic_and_tone(self):
+        prompt = tweet_gen.build_generation_prompt({"url": "", "topic": "Rust"}, {}, tone="casual")
+        self.assertTrue(prompt.startswith("【トーン指定】"))
+        self.assertIn("テーマ: Rust", prompt)
+
+
 class TestFormatTweetDisplayWeighted(unittest.TestCase):
     def test_japanese_over_limit_warns(self):
         result = tweet_gen.format_tweet_display("あ" * 141, 1)

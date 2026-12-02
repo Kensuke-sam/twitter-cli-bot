@@ -1,0 +1,82 @@
+[
+  {
+    "id": "ja-release",
+    "lang": "ja",
+    "url": "https://example.com/blog/kumo-sync-2-4-0",
+    "title": "kumo-sync v2.4.0 をリリースしました",
+    "text": "ファイル同期CLI「kumo-sync」のv2.4.0を公開しました。今回の中心は差分検出の書き直しです。1万ファイルのリポジトリで測ったところ、初回スキャンは平均41秒から25秒に、2回目以降の同期は平均38%短くなりました。測定は手元のMacBook 1台で、ネットワーク条件によって結果は変わります。\nWindowsへの対応は今回からベータ版として入れました。シンボリックリンクの扱いにまだ既知の問題が2件あり、正式対応はv2.6を予定しています。\nなお、Python 3.9のサポートは2027年3月末で終了します。3.10以上への移行をお願いします。",
+    "key_terms": ["kumo-sync", "2.4.0", "差分", "Windows", "38%"]
+  },
+  {
+    "id": "ja-postmortem",
+    "lang": "ja",
+    "url": "https://example.com/blog/payment-api-incident-1203",
+    "title": "12月3日の決済APIエラーについての振り返り",
+    "text": "12月3日14時05分から14時52分までの47分間、決済APIの一部リクエストがエラーになりました。エラー率は最大で12%まで上がり、影響を受けた注文は約1,800件です。二重に請求された注文はありませんでした。\n原因は、外部サービスとの通信に使う証明書の更新漏れです。更新作業は手順書に沿って手動で行っており、担当の交代時に引き継がれていませんでした。\n再発防止として、次の3点を進めます。証明書の期限を30日前から毎日通知すること、更新を自動化すること、手動作業の一覧を四半期ごとに見直すことです。",
+    "key_terms": ["決済API", "証明書", "47分", "再発防止", "12%"]
+  },
+  {
+    "id": "ja-tutorial",
+    "lang": "ja",
+    "url": "https://example.com/blog/sqlite-history-index",
+    "title": "SQLiteで投稿履歴を管理する：インデックスで検索を速くする",
+    "text": "個人開発のCLIで、投稿履歴をSQLiteに保存しています。履歴が5万件を超えたころから、URLで重複を調べる処理が遅くなりました。\n原因は、article_url列にインデックスがなく、毎回すべての行を読んでいたことです。CREATE INDEXで1行追加しただけで、1回の検索は約120ミリ秒から約8ミリ秒になりました。\nもう1つ、書き込み中に読み取りが待たされる問題には、WALモードを使いました。ただしWALはネットワーク上のファイルシステムでは使えないので、保存先がローカルディスクであることを確認してから切り替えてください。",
+    "key_terms": ["SQLite", "インデックス", "WAL", "8ミリ秒", "重複"]
+  },
+  {
+    "id": "ja-event",
+    "lang": "ja",
+    "url": "https://example.com/events/small-team-llm-eval",
+    "title": "勉強会「小さなチームのLLM評価」を開催します",
+    "text": "2027年1月18日（土）の13時から16時まで、オンラインで勉強会「小さなチームのLLM評価」を開きます。参加費は無料で、定員は80名です。\n登壇者は3名で、評価用データの作り方、自動チェックと人の確認の分け方、評価を毎週回すための工夫について、それぞれ30分ずつ話します。最後に質疑応答の時間を40分取ります。\n申込みは1月11日までです。録画は参加者にだけ共有し、一般公開はしません。",
+    "key_terms": ["LLM評価", "勉強会", "1月18日", "無料", "オンライン"]
+  },
+  {
+    "id": "ja-benchmark",
+    "lang": "ja",
+    "url": "https://example.com/blog/summary-model-comparison",
+    "title": "日本語の記事要約で3つのモデルを比べた",
+    "text": "社内で、日本語の技術記事を要約する用途に3つのモデルを比べました。対象は50本の記事で、要約を2人が読み、元の記事にない内容が入っていないかを確認しました。\n事実の誤りを含む要約の割合は、モデルAが6%、モデルBが11%、モデルCが4%でした。一方で、要約1本あたりの処理時間はモデルCが最も長く、Aの約2倍でした。\n記事の数が少ないため、この差がほかの分野でも同じとは言えません。今後は記事を200本に増やして再確認する予定です。",
+    "key_terms": ["要約", "モデル", "事実", "50本", "4%"]
+  },
+  {
+    "id": "ja-learning",
+    "lang": "ja",
+    "url": "https://example.com/blog/six-months-side-project",
+    "title": "大学2年で個人開発を半年続けて分かったこと",
+    "text": "大学2年の4月から9月まで、授業の合間に個人開発を続けました。使った時間は週に10時間ほどで、半年でコミットは240件、公開したリリースは3回です。\n一番の学びは、毎週小さく出すことでした。最初の2か月は機能を作り込みすぎて、1度も公開できませんでした。3か月目からは、毎週金曜に動くものを見せると決め、そこから利用者の声を聞けるようになりました。\nテストを書き始めたのは4か月目です。遅かったと思っています。",
+    "key_terms": ["個人開発", "半年", "240件", "毎週", "テスト"]
+  },
+  {
+    "id": "ja-security",
+    "lang": "ja",
+    "url": "https://example.com/blog/passkey-six-months",
+    "title": "社内ツールにパスキーを導入して半年の記録",
+    "text": "社内ツールのログインにパスキーを導入して半年がたちました。導入前は、パスワード忘れに関する問い合わせが月に約140件ありましたが、直近3か月の平均は月35件で、およそ75%減りました。\n社員の端末のうち、パスキーに対応していたのは92%でした。残りの端末では、当面はパスワードと確認コードによるログインを残しています。\n苦労したのは、共有端末の扱いです。共有端末ではパスキーを登録せず、個人の端末で承認する方式にしました。",
+    "key_terms": ["パスキー", "75%", "問い合わせ", "92%", "共有端末"]
+  },
+  {
+    "id": "en-release",
+    "lang": "en",
+    "url": "https://example.com/blog/lumen-notes-1-8",
+    "title": "Lumen Notes 1.8 adds offline search",
+    "text": "Lumen Notes 1.8 is out, and the headline feature is offline search. Your notes are now indexed on your device, so search works without a connection.\nWe rebuilt the index format for this release. On our test library of 10,000 notes, the index is 27% smaller than in 1.7, and most searches return in under 50 ms.\nOffline search is available on macOS and Windows today. iOS support is planned for Q2 2027, but it is not part of this release. If you sync with a self-hosted server, please update the server to 0.9 or later first.",
+    "key_terms": ["Lumen Notes", "offline search", "27%", "50 ms", "1.8"]
+  },
+  {
+    "id": "en-support",
+    "lang": "en",
+    "url": "https://example.com/blog/support-ticket-review",
+    "title": "What we learned from 1,200 support tickets",
+    "text": "Last quarter we read through 1,200 support tickets to see where people get stuck. Billing questions were the largest group at 31%, followed by login problems at 18%.\nWe also tried a triage assistant that drafts a first reply and suggests a category. A person reviews every draft before it is sent; the assistant never replies on its own. Since we started, the median time to first response dropped from 9 hours to 4.5 hours.\nThe assistant still gets categories wrong about 1 in 10 times, so we are not planning to let it send replies automatically.",
+    "key_terms": ["support ticket", "billing", "4.5 hours", "triage", "31%"]
+  },
+  {
+    "id": "en-oss",
+    "lang": "en",
+    "url": "https://example.com/blog/three-years-oss",
+    "title": "3 years of maintaining a small open-source library",
+    "text": "Our date-parsing library turned 3 this month. It started as a weekend project and now has 42 contributors and about 1,200 stars on GitHub.\nThere are still only 2 maintainers, so we keep the process light. We ship a release every 6 weeks, and we aim to give every new issue a first response within 72 hours. We do not promise a fix within that time.\nThe most useful change was writing a short contributing guide. After we added it, the share of pull requests that needed major changes before merging fell from about half to about a quarter.",
+    "key_terms": ["open-source", "42 contributors", "maintainer", "72 hours", "6 weeks"]
+  }
+]

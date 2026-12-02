@@ -565,7 +565,8 @@ def resolve_post_data(args, config):
     return get_post_data(slug, content, config)
 
 
-def generate_tweets_with_cli(post_data, config, ai_cli="gemini", tone=None):
+def build_generation_prompt(post_data, config, tone=None):
+    """generate 用のプロンプトを組み立てる。post_data に source_text があれば記事本文を添える"""
     topic = post_data.get("topic")
     if topic:
         # フリーフォームモード: トピックからツイート生成
@@ -587,8 +588,19 @@ def generate_tweets_with_cli(post_data, config, ai_cli="gemini", tone=None):
         except KeyError as e:
             print(f"Error: prompt_template に未知のプレースホルダーがあります: {e}")
             sys.exit(1)
+        source_text = post_data.get("source_text")
+        if source_text:
+            title = post_data.get("title", "")
+            if title:
+                prompt += f"\n\n記事タイトル: {title}"
+            prompt += f"\n\n記事本文:\n{source_text}"
     if tone and tone in TONE_PRESETS:
         prompt = f"【トーン指定】{TONE_PRESETS[tone]}\n\n{prompt}"
+    return prompt
+
+
+def generate_tweets_with_cli(post_data, config, ai_cli="gemini", tone=None):
+    prompt = build_generation_prompt(post_data, config, tone=tone)
     print(f"Generating tweets using {ai_cli} CLI...")
     content = run_ai_cli(ai_cli, prompt)
     return parse_ai_tweets(content, max_count=5)
@@ -597,25 +609,52 @@ def generate_tweets_with_cli(post_data, config, ai_cli="gemini", tone=None):
 AI_TIMEOUT_SECONDS = 120
 
 
-def run_ai_cli(ai_cli, prompt):
-    """AI CLI を実行して stdout を返す（タイムアウト付き）"""
+class AICLIError(RuntimeError):
+    pass
+
+
+def build_ai_cli_command(ai_cli, prompt, model=None):
+    """AI CLI を非対話で1回呼ぶコマンドを組み立てる"""
+    if ai_cli == "claude":
+        cmd = ["claude", "-p"]
+        if model:
+            cmd += ["--model", model]
+    elif ai_cli == "codex":
+        # codex は端末がないと対話モードが動かないため exec を使う。文章を返すだけなので読み取り専用
+        cmd = ["codex", "exec", "--skip-git-repo-check", "-s", "read-only"]
+        if model:
+            cmd += ["-m", model]
+    else:
+        cmd = [ai_cli]
+        if model:
+            cmd += ["-m", model]
+    return cmd + [prompt]
+
+
+def call_ai_cli(ai_cli, prompt, model=None, timeout=AI_TIMEOUT_SECONDS):
+    """AI CLI を実行して stdout を返す。失敗時は AICLIError を送出する"""
     try:
         result = subprocess.run(
-            [ai_cli, prompt],
+            build_ai_cli_command(ai_cli, prompt, model),
             capture_output=True, text=True, encoding="utf-8", check=True,
-            timeout=AI_TIMEOUT_SECONDS
+            timeout=timeout, stdin=subprocess.DEVNULL
         )
         return result.stdout
-    except subprocess.TimeoutExpired:
-        print(f"Error: {ai_cli} が {AI_TIMEOUT_SECONDS} 秒以内に応答しませんでした。")
-        sys.exit(1)
+    except subprocess.TimeoutExpired as e:
+        raise AICLIError(f"{ai_cli} が {timeout} 秒以内に応答しませんでした。") from e
     except subprocess.CalledProcessError as e:
-        print(f"Error calling {ai_cli} cli: {e}")
-        if e.stderr:
-            print(e.stderr)
-        sys.exit(1)
-    except FileNotFoundError:
-        print(f"Error: '{ai_cli}' command not found.")
+        detail = (e.stderr or "").strip()[-500:]
+        raise AICLIError(f"{ai_cli} がエラーで終了しました (exit {e.returncode}). {detail}") from e
+    except FileNotFoundError as e:
+        raise AICLIError(f"'{ai_cli}' command not found.") from e
+
+
+def run_ai_cli(ai_cli, prompt):
+    """AI CLI を実行して stdout を返す（タイムアウト付き、失敗時は終了）"""
+    try:
+        return call_ai_cli(ai_cli, prompt)
+    except AICLIError as e:
+        print(f"Error: {e}")
         sys.exit(1)
 
 

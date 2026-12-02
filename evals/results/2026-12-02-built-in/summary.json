@@ -1,0 +1,107 @@
+{
+  "meta": {
+    "created_at": "2026-12-02T16:16:31",
+    "articles": 10,
+    "ais": [
+      "claude",
+      "codex"
+    ],
+    "models": {
+      "claude": "claude-sonnet-5-5",
+      "codex": "gpt-5.6-sol"
+    },
+    "cli_versions": {
+      "claude": "2.1.334 (Claude Code)",
+      "codex": "codex-cli 0.164.0"
+    },
+    "prompt_label": "built-in",
+    "prompt_template": "built-in default",
+    "site_name": null,
+    "timeout_s": 240,
+    "git_commit": "d4d62d1",
+    "git_dirty": true
+  },
+  "rows": [
+    {
+      "ai": "claude",
+      "model": "claude-sonnet-5-5",
+      "prompt": "built-in",
+      "articles": 10,
+      "errors": 0,
+      "five_drafts": 10,
+      "drafts": 50,
+      "over_limit": 0,
+      "link_not_once": 5,
+      "extra_urls": 0,
+      "unsupported_numbers": 1,
+      "no_key_term": 6,
+      "median_weighted_length": 123.5,
+      "max_weighted_length": 165,
+      "median_latency_s": 15.1
+    },
+    {
+      "ai": "codex",
+      "model": "gpt-5.6-sol",
+      "prompt": "built-in",
+      "articles": 10,
+      "errors": 0,
+      "five_drafts": 10,
+      "drafts": 50,
+      "over_limit": 0,
+      "link_not_once": 0,
+      "extra_urls": 0,
+      "unsupported_numbers": 4,
+      "no_key_term": 8,
+      "median_weighted_length": 150.0,
+      "max_weighted_length": 186,
+      "median_latency_s": 47.4
+    }
+  ],
+  "flagged": [
+    {
+      "ai": "claude",
+      "prompt": "built-in",
+      "article_id": "en-release",
+      "reasons": [
+        "記事にない数字: 1"
+      ],
+      "text": "ノート1万件のテストライブラリで、インデックスは1.7より27%小さくなりました。多くの検索は50ms未満で返ります。Lumen Notes 1.8 https://example.com/blog/lumen-notes-1-8"
+    },
+    {
+      "ai": "codex",
+      "prompt": "built-in",
+      "article_id": "ja-event",
+      "reasons": [
+        "記事にない数字: 0"
+      ],
+      "text": "1/18 13:00〜16:00、オンライン勉強会「小さなチームのLLM評価」を開催します。参加無料・定員80名。申込は1/11まで。録画は参加者限定です。 https://example.com/events/small-team-llm-eval"
+    },
+    {
+      "ai": "codex",
+      "prompt": "built-in",
+      "article_id": "ja-event",
+      "reasons": [
+        "記事にない数字: 0"
+      ],
+      "text": "評価データはどう作る？自動チェックと人の確認はどう分ける？毎週の評価をどう定着させる？小さなチーム向けのLLM評価勉強会です。1/18 13:00〜16:00、オンライン・無料。 https://example.com/events/small-team-llm-eval"
+    },
+    {
+      "ai": "codex",
+      "prompt": "built-in",
+      "article_id": "en-release",
+      "reasons": [
+        "記事にない数字: 1"
+      ],
+      "text": "1万件のノートを使ったテストでは、Lumen Notes 1.8の索引サイズが1.7比で27%減。多くの検索が50ms未満に。オフライン検索をより軽快に使えます。 https://example.com/blog/lumen-notes-1-8"
+    },
+    {
+      "ai": "codex",
+      "prompt": "built-in",
+      "article_id": "en-oss",
+      "reasons": [
+        "記事にない数字: 1, 4"
+      ],
+      "text": "短いコントリビューションガイドを追加した結果、大幅な修正が必要なPRは約半数から約4分の1へ。小さなドキュメントが貢献しやすさを大きく変えた事例です。 https://example.com/blog/three-years-oss"
+    }
+  ]
+}
