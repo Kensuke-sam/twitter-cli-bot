@@ -2132,10 +2132,13 @@ def cmd_chain(args, config):
 
     # Step 3: AI で改善
     print(f"\n=== Step 2: AI で改善中 ===")
+    article_url = post_data.get("url") or None
+    link_rule = f"記事のリンク（{article_url}）は書き換えずに、そのまま1回だけ入れてください。\n" if article_url else ""
     improve_prompt = (
         "以下の文章をX（Twitter）投稿としてさらに改善してください。\n"
         "改善版を3つ作ってください。よりキャッチーに、自然に。\n"
         "出力はツイート内容のみを1行ずつ出力してください。\n"
+        f"{link_rule}"
         f"280文字以内に収めてください。\n\n元の文章: {selected}"
     )
     if tone and tone in TONE_PRESETS:
@@ -2180,7 +2183,6 @@ def cmd_chain(args, config):
         if dry_run:
             print(f"[dry-run] {dt.strftime('%Y-%m-%d %H:%M')} に予約: {final[:80]}...")
             return
-        article_url = post_data.get("url") or None
         if article_url and not has_article_link(final, article_url):
             print(f"Error: 記事のリンク（{article_url}）が入っていません。予約しませんでした。")
             return
@@ -2205,7 +2207,6 @@ def cmd_chain(args, config):
         if confirm != 'y':
             print("キャンセルしました。")
             return
-        article_url = post_data.get("url") or None
         publish(config, final, article_url=article_url, tone=tone)
 
 

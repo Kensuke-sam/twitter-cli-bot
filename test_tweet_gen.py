@@ -1072,6 +1072,21 @@ class TestMissingLink(TempDbTestCase):
     def test_chain_schedules_draft_with_link(self):
         self.assertEqual(self.chain_schedule(self.WITH_LINK), 1)
 
+    def chain_improve_prompt(self, post_data):
+        args = MagicMock(ai="claude", tone=None, at=None, dry_run=True)
+        with patch.object(tweet_gen, 'resolve_post_data', return_value=post_data), \
+                patch.object(tweet_gen, 'generate_tweets_with_cli', return_value=[self.WITH_LINK]), \
+                patch.object(tweet_gen, 'run_ai_cli', return_value="") as mock_ai, \
+                patch('builtins.input', return_value="1"):
+            tweet_gen.cmd_chain(args, CONFIG)
+        return mock_ai.call_args[0][1]
+
+    def test_chain_improve_prompt_asks_to_keep_link(self):
+        self.assertIn(f"記事のリンク（{self.URL}）", self.chain_improve_prompt(dict(self.POST_DATA)))
+
+    def test_chain_improve_prompt_for_topic_has_no_link_rule(self):
+        self.assertNotIn("記事のリンク", self.chain_improve_prompt({"topic": "Rust"}))
+
     def test_thread_without_link_anywhere_is_not_posted(self):
         args = MagicMock(dry_run=False, clipboard=False, tone=None, count=2, ai="claude")
         with patch.object(tweet_gen, 'resolve_post_data', return_value=dict(self.POST_DATA)), \
