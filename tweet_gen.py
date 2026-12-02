@@ -436,6 +436,10 @@ def publish(config, text, action="post", target_id=None, article_url=None,
     if length > TWEET_CHAR_LIMIT:
         print(f"Error: X換算 {length}/{TWEET_CHAR_LIMIT} で上限を超えています。送信していません。")
         return {"state": "blocked", "reason": "too_long"}
+    # スレッドはURLを入れるツイートが1つだけなので、スレッド全体で確認する（cmd_generate_thread）
+    if article_url and not is_thread and not has_article_link(text, article_url):
+        print(f"Error: 記事のリンク（{article_url}）が入っていません。送信していません。")
+        return {"state": "blocked", "reason": "missing_link"}
     _resolve_twitter_cli_dir(config)  # 設定の不備はここで止める（試行は記録しない）
     fingerprint = post_fingerprint(action, text, target_id)
     attempt_id, reason = _begin_attempt(
@@ -709,6 +713,16 @@ def find_urls(text):
     return [url for _, _, url in _url_spans(text)]
 
 
+def _normalize_url(url):
+    return re.sub(r"^https?://", "", url.strip()).rstrip("/").lower()
+
+
+def has_article_link(text, article_url):
+    """本文に記事のURLが入っているか（https:// の有無と末尾の / は問わない）"""
+    target = _normalize_url(article_url)
+    return any(_normalize_url(u) == target for u in find_urls(text))
+
+
 def _char_weight(ch):
     code = ord(ch)
     return 1 if any(lo <= code <= hi for lo, hi in _LIGHT_RANGES) else 2
@@ -797,7 +811,11 @@ def cmd_generate(args, config):
         print(f"Tone: {tone}")
 
     if args.auto:
-        tweet = random.choice(tweets)
+        candidates = [t for t in tweets if not article_url or has_article_link(t, article_url)]
+        if not candidates:
+            print("Error: 記事のリンクが入った案がありませんでした。投稿しません。")
+            return
+        tweet = random.choice(candidates)
         timestamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
         if dry_run:
             print(f"[{timestamp}] [dry-run] 投稿されるツイート ({len(tweet)}文字):\n{tweet}")
@@ -814,6 +832,10 @@ def cmd_generate(args, config):
     print(f"\n--- Generated Tweets for: {label} ---")
     for i, t in enumerate(tweets, 1):
         print(format_tweet_display(t, i))
+    if article_url:
+        missing = [str(i) for i, t in enumerate(tweets, 1) if not has_article_link(t, article_url)]
+        if missing:
+            print(f"\n記事のリンクが無い案: {', '.join(missing)}（編集してリンクを入れるまで投稿できません）")
 
     if dry_run:
         print("\n[dry-run] プレビューのみ。投稿は行われません。")
@@ -862,7 +884,9 @@ def cmd_generate(args, config):
             print(f"  無効な入力です。")
             continue
         if 0 <= idx < len(tweets):
-            publish(config, tweets[idx], article_url=article_url, tone=tone)
+            result = publish(config, tweets[idx], article_url=article_url, tone=tone)
+            if result.get("reason") == "missing_link":
+                continue  # 編集してリンクを入れれば選び直せる
             break
         else:
             print(f"  範囲外です。1〜{len(tweets)} の番号を指定してください。")
@@ -954,6 +978,10 @@ def cmd_generate_thread(args, config):
             print(f"\nスレッド全体をクリップボードにコピーしました ({len(tweets)} tweets)")
         return
 
+    if article_url and not any(has_article_link(t, article_url) for t in tweets):
+        print(f"Error: どのツイートにも記事のリンク（{article_url}）が入っていません。投稿しません。")
+        return
+
     try:
         confirm = input("\nこのスレッドを投稿しますか？ (y/N): ").strip().lower()
     except EOFError:
@@ -1041,7 +1069,11 @@ def cmd_generate_batch(args, config):
             print(f"  Warning: ツイート生成失敗、スキップします。")
             continue
 
-        tweet = random.choice(tweets)
+        candidates = [t for t in tweets if has_article_link(t, article_url)]
+        if not candidates:
+            print("  Warning: 記事のリンクが入った案が無いため、スキップします。")
+            continue
+        tweet = random.choice(candidates)
         if dry_run:
             print(f"  [{timestamp}] [dry-run] ({len(tweet)}文字): {tweet[:80]}...")
         else:
@@ -2147,6 +2179,10 @@ def cmd_chain(args, config):
             return
         if dry_run:
             print(f"[dry-run] {dt.strftime('%Y-%m-%d %H:%M')} に予約: {final[:80]}...")
+            return
+        article_url = post_data.get("url") or None
+        if article_url and not has_article_link(final, article_url):
+            print(f"Error: 記事のリンク（{article_url}）が入っていません。予約しませんでした。")
             return
         db = init_queue_db()
         db.execute(

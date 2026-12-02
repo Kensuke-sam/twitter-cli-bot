@@ -121,6 +121,7 @@ Successfully posted!
 - **Schedule queue** (`schedule-add/list/run/remove`) — queue tweets for timed posting via cron
 - **Double-post protection** — every send is recorded before it goes out; when the result is unknown (timeout, no tweet ID), the bot never re-sends on its own (`attempts`, `attempts-resolve`)
 - **Character count** — shows X's weighted count per tweet (CJK counts as 2, URLs as 23) and refuses to send drafts over 280
+- **Missing-link guard** — drafts generated from an article are not sent or scheduled unless they contain the article link
 - **Generation evaluation** (`tweet_eval.py`) — run the AI backends on fixed articles and count drafts that are too long, miss the link, or contain numbers that are not in the article
 - **Dry-run mode** (`--dry-run`) — preview without posting
 - **Clipboard mode** (`--clipboard`) — copy to clipboard instead of posting
@@ -434,6 +435,16 @@ To check and record the result:
 
 twitter-cli can retry a request by itself in some fallback paths. That happens below this tool and is not covered here.
 
+### Missing-link guard
+
+A draft generated from an article is not sent or scheduled unless it contains the article link. `https://` and a trailing `/` are ignored when matching.
+
+- `generate --auto` and `generate-batch` pick only from drafts that contain the link. If none does, the article is not posted.
+- Interactive `generate` lists the numbers of drafts without the link. Choosing one sends nothing; edit it with `e<number>` to add the link, then choose it again.
+- A thread can be posted if at least one of its tweets contains the link.
+- `chain` with `--at` does not schedule the improved draft if it lacks the link.
+- If your `prompt_template` has no `{url}`, every draft generated from an article is refused.
+
 ### Read operations
 
 ```bash
@@ -529,7 +540,7 @@ Claude (`claude-sonnet-5-5`, Claude Code 2.1.334) and Codex (`gpt-5.6-sol`, code
 | claude | sample-config | 10/10 | 0/50 | 0/50 | 0/50 | 5/50 | 3/50 | 114 | 21.5 |
 | codex | sample-config | 10/10 | 0/50 | 0/50 | 0/50 | 8/50 | 9/50 | 162 | 52.5 |
 
-- With the built-in prompt, Claude left the link out of all 5 drafts for one article (`ja-tutorial`). With the sample-config prompt, no draft missed the link.
+- With the built-in prompt, Claude left the link out of all 5 drafts for one article (`ja-tutorial`). With the sample-config prompt, no draft missed the link. After this result, drafts without the link are no longer sent ([Missing-link guard](#missing-link-guard)).
 - Each of the 18 drafts flagged for numbers was checked against its article. None had a made-up number. 13 wrote the same value another way (10,000 as 1万, "no orders" as 0件, "about a quarter" as 4分の1). The other 5 used a value calculated from the article (120 ms → 8 ms as "15倍", 92% as "the other 8%", 31% as "about 1 in 3"). The calculations are correct, but the article does not say them, so a person still has to decide whether they are acceptable.
 
 Full table and every flagged draft: [`evals/results/2026-12-02/summary.md`](evals/results/2026-12-02/summary.md).

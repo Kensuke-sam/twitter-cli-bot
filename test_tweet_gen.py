@@ -869,8 +869,8 @@ class TestPublish(TempDbTestCase):
 
     def test_posted_saves_history_and_attempt(self):
         with patch.object(tweet_gen, '_run_post_command', return_value=POSTED) as mock_run:
-            result = tweet_gen.publish(CONFIG, "Hello world", article_url="https://example.com/a")
-        mock_run.assert_called_once_with(CONFIG, ["post", "--json", "Hello world"])
+            result = tweet_gen.publish(CONFIG, "Hello https://example.com/a", article_url="https://example.com/a")
+        mock_run.assert_called_once_with(CONFIG, ["post", "--json", "Hello https://example.com/a"])
         self.assertEqual(result["state"], "posted")
         self.assertEqual(result["tweet_id"], TWEET_ID)
         self.assertEqual(self.history_count(), 1)
@@ -901,16 +901,16 @@ class TestPublish(TempDbTestCase):
     def test_unknown_blocks_other_text_for_same_article(self):
         url = "https://example.com/post"
         with patch.object(tweet_gen, '_run_post_command', return_value=UNKNOWN):
-            tweet_gen.publish(CONFIG, "Draft A for the article", article_url=url)
+            tweet_gen.publish(CONFIG, f"Draft A for the article {url}", article_url=url)
         with patch.object(tweet_gen, '_run_post_command') as mock_run:
-            second = tweet_gen.publish(CONFIG, "Totally different draft B", article_url=url)
+            second = tweet_gen.publish(CONFIG, f"Totally different draft B {url}", article_url=url)
         mock_run.assert_not_called()
         self.assertEqual(second["reason"], "article_unknown")
 
     def test_unknown_article_is_skipped_by_auto_selection(self):
         url = "https://example.com/post"
         with patch.object(tweet_gen, '_run_post_command', return_value=UNKNOWN):
-            tweet_gen.publish(CONFIG, "Draft A", article_url=url)
+            tweet_gen.publish(CONFIG, f"Draft A {url}", article_url=url)
         self.assertIn(url, tweet_gen.get_posted_urls())
 
     def test_already_posted_text_is_blocked(self):
@@ -946,7 +946,7 @@ class TestPublish(TempDbTestCase):
         db.close()
         with patch.object(tweet_gen, '_run_post_command', return_value=POSTED):
             with self.assertRaises(sqlite3.IntegrityError):
-                tweet_gen.publish(CONFIG, "Draft A", article_url=url)
+                tweet_gen.publish(CONFIG, f"Draft A {url}", article_url=url)
         self.assertEqual(self.attempts()[0][1], "sending")
         self.assertIn(url, tweet_gen.get_posted_urls())
 
@@ -981,6 +981,114 @@ class TestPublish(TempDbTestCase):
             result = tweet_gen.publish(CONFIG, "No uv")
         self.assertEqual(result["state"], "failed")
         self.assertEqual(self.attempts()[0][1:4], ("failed", None, "uv_missing"))
+
+
+class TestMissingLink(TempDbTestCase):
+    """記事のリンクが無い案を送らないことのテスト"""
+
+    URL = "https://example.com/blog/post-1"
+    POST_DATA = {"url": URL, "title": "T"}
+    WITH_LINK = "要点をまとめました https://example.com/blog/post-1"
+    NO_LINK = "要点をまとめました"
+
+    def test_has_article_link(self):
+        self.assertTrue(tweet_gen.has_article_link(self.WITH_LINK, self.URL))
+        self.assertTrue(tweet_gen.has_article_link("詳しくは example.com/blog/post-1/ で", self.URL))
+        self.assertFalse(tweet_gen.has_article_link(self.NO_LINK, self.URL))
+        self.assertFalse(tweet_gen.has_article_link("https://example.com/blog/post-10", self.URL))
+
+    def test_publish_blocks_draft_without_link(self):
+        with patch.object(tweet_gen, '_run_post_command') as mock_run:
+            result = tweet_gen.publish(CONFIG, self.NO_LINK, article_url=self.URL)
+        mock_run.assert_not_called()
+        self.assertEqual(result["reason"], "missing_link")
+        self.assertEqual(self.attempts(), [])
+
+    def test_publish_without_article_url_is_not_checked(self):
+        with patch.object(tweet_gen, '_run_post_command', return_value=POSTED) as mock_run:
+            tweet_gen.publish(CONFIG, self.NO_LINK)
+        mock_run.assert_called_once()
+
+    def generate(self, drafts, inputs=None, auto=True):
+        args = MagicMock(auto=auto, force=True, dry_run=False, clipboard=False, tone=None, ai="claude")
+        with patch.object(tweet_gen, 'resolve_post_data', return_value=dict(self.POST_DATA)), \
+                patch.object(tweet_gen, 'generate_tweets_with_cli', return_value=list(drafts)), \
+                patch.object(tweet_gen, '_run_post_command', return_value=POSTED) as mock_run, \
+                patch('builtins.input', side_effect=inputs or []):
+            tweet_gen.cmd_generate(args, CONFIG)
+        return mock_run
+
+    def test_auto_picks_only_drafts_with_link(self):
+        mock_run = self.generate([self.NO_LINK, self.WITH_LINK, "別の案"])
+        mock_run.assert_called_once_with(CONFIG, ["post", "--json", self.WITH_LINK])
+
+    def test_auto_posts_nothing_when_no_draft_has_link(self):
+        mock_run = self.generate([self.NO_LINK, "別の案"])
+        mock_run.assert_not_called()
+
+    def test_interactive_choice_without_link_can_be_chosen_again(self):
+        mock_run = self.generate([self.NO_LINK, self.WITH_LINK], inputs=["1", "2"], auto=False)
+        mock_run.assert_called_once_with(CONFIG, ["post", "--json", self.WITH_LINK])
+
+    def batch(self, drafts):
+        posts = Path(self.tmp) / "posts.ts"
+        posts.write_text('slug: "post-1", title: "T"', encoding="utf-8")
+        config = dict(CONFIG, posts_file_path=str(posts), base_url="https://example.com")
+        args = MagicMock(max=None, tone=None, dry_run=False, ai="claude")
+        try:
+            with patch.object(tweet_gen, 'generate_tweets_with_cli', return_value=list(drafts)) as mock_gen, \
+                    patch.object(tweet_gen, '_run_post_command', return_value=POSTED) as mock_run, \
+                    patch('builtins.input', return_value='y'):
+                tweet_gen.cmd_generate_batch(args, config)
+        finally:
+            posts.unlink()
+        mock_gen.assert_called_once()  # 記事まで処理が進んだこと
+        return mock_run
+
+    def test_batch_skips_article_without_linked_draft(self):
+        self.batch([self.NO_LINK]).assert_not_called()
+
+    def test_batch_posts_draft_with_link(self):
+        linked = "要点 https://example.com/posts/post-1"
+        mock_run = self.batch([self.NO_LINK, linked])
+        mock_run.assert_called_once()
+        self.assertEqual(mock_run.call_args[0][1], ["post", "--json", linked])
+
+    def chain_schedule(self, draft):
+        args = MagicMock(ai="claude", tone=None, at="2030-01-01T09:00", dry_run=False)
+        with patch.object(tweet_gen, 'resolve_post_data', return_value=dict(self.POST_DATA)), \
+                patch.object(tweet_gen, 'generate_tweets_with_cli', return_value=[draft]), \
+                patch.object(tweet_gen, 'run_ai_cli', return_value=""), \
+                patch('builtins.input', return_value="1"):
+            tweet_gen.cmd_chain(args, CONFIG)
+        db = tweet_gen.init_queue_db()
+        count = db.execute(f"SELECT COUNT(*) FROM {tweet_gen.QUEUE_TABLE}").fetchone()[0]
+        db.close()
+        return count
+
+    def test_chain_does_not_schedule_draft_without_link(self):
+        self.assertEqual(self.chain_schedule(self.NO_LINK), 0)
+
+    def test_chain_schedules_draft_with_link(self):
+        self.assertEqual(self.chain_schedule(self.WITH_LINK), 1)
+
+    def test_thread_without_link_anywhere_is_not_posted(self):
+        args = MagicMock(dry_run=False, clipboard=False, tone=None, count=2, ai="claude")
+        with patch.object(tweet_gen, 'resolve_post_data', return_value=dict(self.POST_DATA)), \
+                patch.object(tweet_gen, 'generate_thread_with_cli', return_value=["導入", "まとめ"]), \
+                patch.object(tweet_gen, '_run_post_command') as mock_run, \
+                patch('builtins.input', return_value='y'):
+            tweet_gen.cmd_generate_thread(args, CONFIG)
+        mock_run.assert_not_called()
+
+    def test_thread_with_link_in_last_tweet_is_posted(self):
+        args = MagicMock(dry_run=False, clipboard=False, tone=None, count=2, ai="claude")
+        with patch.object(tweet_gen, 'resolve_post_data', return_value=dict(self.POST_DATA)), \
+                patch.object(tweet_gen, 'generate_thread_with_cli', return_value=["導入", self.WITH_LINK]), \
+                patch.object(tweet_gen, '_run_post_command', return_value=POSTED) as mock_run, \
+                patch('builtins.input', return_value='y'):
+            tweet_gen.cmd_generate_thread(args, CONFIG)
+        self.assertEqual(mock_run.call_count, 2)
 
 
 class TestScheduleRunWithUnknown(TempDbTestCase):
@@ -1045,12 +1153,13 @@ class TestAttemptsResolve(TempDbTestCase):
             return tweet_gen.publish(CONFIG, text, article_url=article_url)["attempt_id"]
 
     def test_mark_posted_records_history(self):
-        aid = self.make_unknown(article_url="https://example.com/a")
+        text = "Unknown post https://example.com/a"
+        aid = self.make_unknown(text=text, article_url="https://example.com/a")
         tweet_gen.cmd_attempts_resolve(MagicMock(id=aid, posted=True, not_posted=False, tweet_id=TWEET_ID), {})
         self.assertEqual(self.attempts()[0][1:3], ("posted", TWEET_ID))
         self.assertEqual(self.history_count(), 1)
         with patch.object(tweet_gen, '_run_post_command') as mock_run:
-            again = tweet_gen.publish(CONFIG, "Unknown post")
+            again = tweet_gen.publish(CONFIG, text)
         mock_run.assert_not_called()
         self.assertEqual(again["reason"], "already_posted")
 
